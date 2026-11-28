@@ -1,7 +1,8 @@
+
 // Offline support. Bump VERSION whenever you upload changed files.
-const VERSION = 'infinity-r3-v6';
-const SHELL = ['./', 'index.html', 'r3.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
-  'js/config.js', 'js/rank.js', 'js/rewards.js', 'js/core.js', 'js/qr.js', 'js/tournament.js', 'js/social.js', 'js/content.js', 'js/admin.js', 'js/pwa.js'];
+const VERSION = 'infinity-r3-v7';
+const SHELL = ['./', 'index.html', 'r3.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'maskable-512.png', 'og-image.png',
+  'config.js', 'rank.js', 'rewards.js', 'core.js', 'qr.js', 'tournament.js', 'social.js', 'content.js', 'admin.js', 'pwa.js'];
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SDK_FILES = ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(f => SDK + f);
 
@@ -19,13 +20,12 @@ const keep = (req, res) => {
 self.addEventListener('fetch', ev => {
   const req = ev.request, url = new URL(req.url);
   if (req.method !== 'GET') return;
-  if (req.url.startsWith(SDK)) {                      // versioned SDK: cache first
+  if (req.url.startsWith(SDK)) {
     ev.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => keep(req, res))));
-  } else if (url.origin === location.origin) {        // own files: network first, cache when offline
+  } else if (url.origin === location.origin) {
     ev.respondWith(fetch(req).then(res => keep(req, res)).catch(() =>
       caches.match(req, { ignoreSearch: true }).then(hit => hit || (req.mode === 'navigate' ? caches.match('index.html') : Response.error()))));
   }
-  // Firestore, Auth and other APIs are never intercepted.
 });
 
 self.addEventListener('notificationclick', ev => {
