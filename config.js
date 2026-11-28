@@ -2,7 +2,7 @@
 
 // Phone OTP: Firebase Console > Authentication > Sign-in method > Phone (enable),
 // add your domain under Authorized domains, then set this to true.
-export const PHONE_OTP_ENABLED = false;
+export const PHONE_OTP_ENABLED = true;
 
 // Avatar upload: create an *unsigned* upload preset in Cloudinary
 // (limit it to images and a small max file size), then fill both values.
