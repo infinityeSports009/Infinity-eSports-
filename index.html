@@ -106,7 +106,7 @@ onAuthStateChanged(auth,async u=>{
   try{let s=await getDoc(r);
    if(!s.exists()){await setDoc(r,{ign:u.displayName||u.email?.split('@')[0]||'Player',ffuid:'',role:'user',created:serverTimestamp()});s=await getDoc(r)}
    prof=s.data()}catch(x){console.warn('Profile not available yet',x)}
-  unsubs.push(onSnapshot(r,d=>{if(d.exists()){const was=isAdmin();prof=d.data();if(!was&&isAdmin()){location.reload();return}render()}}));
+  unsubs.push(onSnapshot(r,d=>{if(d.exists()){prof=d.data();render()}}));
   unsubs.push(onSnapshot(query(collection(db,'txns'),where('uid','==',u.uid)),q=>{myTx=safeDocs(q);render()}));
   unsubs.push(onSnapshot(query(collection(db,'drawEntries'),where('uid','==',u.uid)),q=>{myEntries={};q.docs.forEach(d=>myEntries[d.data().draw]=1);render()},()=>{}));
   unsubs.push(onSnapshot(query(collection(db,'teams'),limit(200)),q=>{teamList=safeDocs(q);tmLoaded=true;render()}));
@@ -257,7 +257,7 @@ function login(){
  const validEmail=()=>{
   const email=emailValue();
   if(!email){toast(L('Please enter your email address.','कृपया अपना ईमेल पता डालें।'));return false}
-  if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)){toast(L('Please enter a valid email address.','कृपया सही ईमेल पता डालें।'));return false}
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){toast(L('Please enter a valid email address.','कृपया सही ईमेल पता डालें।'));return false}
   return true;
  };
  const validPassword=()=>{
@@ -663,7 +663,7 @@ window.pickDraw=async id=>{
 window.delDraw=id=>{if(confirm(L('Delete this draw?','ड्रॉ हटाना है?')))deleteDoc(doc(db,'draws',id))};
 
 function admin(){
- if(!isAdmin()){A.innerHTML=`<div class="card no">${L('Admins only.','सिर्फ़ एडमिन के लिए।')}<hr><div class="mut" style="font-size:12px;word-break:break-all"><b>Debug</b><br>Project: ${e(cfg.projectId)}<br>Login email: ${e(user?.email||'(not logged in)')}<br>UID (users/ doc ka naam yahi hona chahiye): <b>${e(user?.uid||'-')}</b><br>Profile mila: ${prof?'haan':'NAHI (rules publish nahi / galat project)'}<br>role: <b>${e(prof?.role||'-')}</b> (admin hona chahiye)</div></div>`;return}
+ if(!isAdmin()){A.innerHTML=`<div class="card no">${L('Admins only.','सिर्फ़ एडमिन के लिए।')}</div>`;return}
  A.innerHTML=`<h2>${L('Admin Panel','एडमिन पैनल')}</h2><a class="btn c" href="#analytics">📊 ${L('Analytics Dashboard','एनालिटिक्स डैशबोर्ड')}</a><div class="card"><h3>${L('New Tournament','नया टूर्नामेंट')}</h3>
  <input id="at" placeholder="${L('Title','शीर्षक')} (Infinity Squad Cup S2)">
  <div class="row"><select id="ag"><option>Free Fire MAX</option><option>BGMI</option><option>CODM</option><option>Valorant</option></select><select id="am"><option>Squad</option><option>Duo</option><option>Solo</option></select></div>
@@ -747,9 +747,4 @@ addEventListener('online',()=>social.countVisit());
 setInterval(social.checkReminders,30000);
 startPWA();render();
 /* Firestore security rules are in firestore.rules (publish them in Firebase Console). */
-
-/* ===== Admin click fixes: block hone wale popup aur chhupe errors ab dikhenge ===== */
-for(const k of['prompt','confirm']){const o=window[k].bind(window);window[k]=(...a)=>{const s=performance.now(),r=o(...a);if(performance.now()-s<25)toast('⚠️ Browser ne popup block kar diya. Site ko Chrome me kholo (WhatsApp/Instagram browser me nahi) aur popups allow karo.');return r}}
-addEventListener('unhandledrejection',ev=>{if(isAdmin())toast('⚠️ '+(ev.reason?.code||'')+' '+(ev.reason?.message||ev.reason))});
-addEventListener('error',ev=>{if(isAdmin())toast('⚠️ JS error: '+ev.message)});
 </script></body></html>
