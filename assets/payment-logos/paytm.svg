@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Paytm">
+  <rect width="64" height="64" rx="14" fill="#fff"/>
+  <path d="M13 18h19.5c10.1 0 16.5 5.2 16.5 14s-6.4 14-16.5 14H24v8H13V18Zm19 19c4.3 0 6.7-1.7 6.7-5s-2.4-5-6.7-5H24v10h8Z" fill="#00BAF2"/>
+  <path d="M13 18h11v28H13z" fill="#002970"/>
+</svg>
