@@ -1,5 +1,6 @@
 // Admin: analytics dashboard, announcements, FAQ editor and support inbox.
-import { doc, getDoc, getDocs, addDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, getCountFromServer, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { doc, getDoc, getDocFromServer, getDocs, addDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, getCountFromServer, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { C, L, e, actions, put, toast, online, when, secs, safeUrl } from './core.js';
 import { S, reasonText } from './social.js';
 
@@ -91,3 +92,40 @@ export function adminPanels() {
   <div class="card"><h3>✉️ ${L('Contact messages', 'संपर्क संदेश')} (${open(A.contacts)})</h3>${A.contacts.map(c => row(`<b>${e(c.name)}</b> • <a href="mailto:${e(encodeURIComponent(c.email).replace('%40', '@'))}">${e(c.email)}</a><br>${e(c.msg)}`, 'contacts', c.id, resolveBtn('contacts', c))).join('') || none}</div>
   <div class="card"><h3>💬 ${L('Testimonials', 'टेस्टिमोनियल')} (${A.testi.filter(t => !t.approved).length})</h3>${A.testi.map(t => row(`<b>${e(t.ign)}</b> ${'★'.repeat(t.rating)}<br>${e(t.text)}`, 'testimonials', t.id, t.approved ? '✅' : `<button data-act="approveTesti" data-id="${e(t.id)}">${L('Approve', 'अप्रूव')}</button>`)).join('') || none}</div>`;
 }
+
+/* ---------- Admin Login (separate from the normal user login) ---------- */
+// Signs in with Firebase Auth, then requires users/{uid}.role === 'admin' (read from the server).
+// Any other account is signed out again. Firestore rules remain the real protection for admin data.
+const AL = { busy: false };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+export function adminLoginPage() {
+  if (C.user && C.isAdmin()) { location.hash = 'admin'; return; }
+  put(`<div class="card" style="max-width:380px;margin:30px auto">
+  <div class="row"><button class="s" data-act="goUserLogin">👤 ${L('User Login', 'यूज़र लॉगिन')}</button><button class="c" data-act="noop">🛡️ ${L('Admin Login', 'एडमिन लॉगिन')}</button></div>
+  <h2 style="margin-top:12px">🛡️ ${L('Admin Login', 'एडमिन लॉगिन')}</h2>
+  <input id="aem" type="email" autocomplete="username" placeholder="${L('Admin email', 'एडमिन ईमेल')}"><input id="apw" type="password" autocomplete="current-password" placeholder="${L('Password', 'पासवर्ड')}">
+  <button data-act="adminSignIn">${L('Login as Admin', 'एडमिन के रूप में लॉगिन')}</button>
+  <p class="mut" style="margin-top:10px">${L('Only accounts approved as admin can enter.', 'सिर्फ़ एडमिन अकाउंट ही अंदर जा सकते हैं।')}</p></div>`);
+}
+actions.noop = () => {};
+actions.goUserLogin = () => { location.hash = 'login'; };
+actions.adminSignIn = async () => {
+  if (AL.busy || !online()) return;
+  const email = val('aem'), pw = document.getElementById('apw').value;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return toast(L('Please enter a valid email address.', 'कृपया सही ईमेल पता डालें।'));
+  if (pw.length < 6) return toast(L('Password must be at least 6 characters.', 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।'));
+  AL.busy = true;
+  try {
+    const cred = await signInWithEmailAndPassword(C.auth, email, pw);
+    let ok = false;
+    try { const s = await getDocFromServer(doc(C.db, 'users', cred.user.uid)); ok = s.exists() && s.data().role === 'admin'; } catch (_) { /* treated as not admin */ }
+    if (!ok) { await signOut(C.auth); toast(L('This account does not have admin access.', 'इस अकाउंट के पास एडमिन एक्सेस नहीं है।')); return; }
+    for (let i = 0; i < 40 && !C.isAdmin(); i++) await sleep(100); // wait for the profile listener in index.html
+    clear(['aem', 'apw']);
+    location.hash = 'admin';
+  } catch (x) {
+    const bad = ['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-login-credentials'];
+    toast(bad.includes(x.code) ? L('Wrong email or password.', 'ईमेल या पासवर्ड गलत है।') : x.code === 'auth/too-many-requests' ? L('Too many attempts. Try again later.', 'बहुत ज़्यादा कोशिशें। बाद में दोबारा करें।') : x.message);
+  } finally { AL.busy = false; }
+};
+document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && (ev.target.id === 'aem' || ev.target.id === 'apw')) actions.adminSignIn(); });

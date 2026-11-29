@@ -57,7 +57,7 @@ import{C,put,badge,store}from"./core.js";
 import{status,tourTools,detailPage,calendarPage,showQR}from"./tournament.js";
 import*as social from"./social.js";
 import*as content from"./content.js";
-import{watchAdmin,analyticsPage,adminPanels}from"./admin.js";
+import{watchAdmin,analyticsPage,adminPanels,adminLoginPage}from"./admin.js";
 import{CANCEL_BEFORE_MIN,ROOM_AUTO_MIN}from"./config.js";
 import{points,aggregatePlayers,rankList}from"./rank.js";
 import{DAILY,DAILY_DAY7,STREAK_GRACE_MS,SPIN,SPIN_W,nextStreak,dailyReward,pickWeighted,rnd01}from"./rewards.js";
@@ -136,7 +136,7 @@ function nav(){
 }
 const PAGES={home,tournaments:tList,login,profile,wallet,teams:teamsPage,board,fame,news,rewards,admin,
  t:detailPage,calendar:calendarPage,notifications:social.notificationsPage,contact:social.contactPage,faq:social.faqPage,report:social.reportPage,
- gallery:content.galleryPage,blog:content.blogPage,patch:content.patchPage,analytics:analyticsPage,more:morePage};
+ gallery:content.galleryPage,blog:content.blogPage,patch:content.patchPage,analytics:analyticsPage,adminlogin:adminLoginPage,more:morePage};
 // Snapshot updates re-render the page, so keep what the user is typing.
 function keepInputs(draw){
  const typed=[...A.querySelectorAll('input[id],textarea[id],select[id]')].filter(el=>el.type!='file'&&(el.tagName=='SELECT'?[...el.options].some(o=>o.selected!=o.defaultSelected):el.value!=el.defaultValue)).map(el=>[el.id,el.value]);
@@ -247,7 +247,7 @@ window.room=async id=>{
 
 function login(){
  if(user){location.hash=nextRoute();return}
- A.innerHTML=`<div class="card" style="max-width:380px;margin:30px auto"><h2>${L('Login / Register','लॉगिन / रजिस्टर')}</h2>
+ A.innerHTML=`<div class="card" style="max-width:380px;margin:30px auto"><div class="row"><button class="c" type="button">👤 ${L('User Login','यूज़र लॉगिन')}</button><button class="s" type="button" onclick="location.hash='adminlogin'">🛡️ ${L('Admin Login','एडमिन लॉगिन')}</button></div><h2 style="margin-top:12px">${L('Login / Register','लॉगिन / रजिस्टर')}</h2>
  <input id="em" type="email" placeholder="${L('Email','ईमेल')}"><input id="pw" type="password" placeholder="${L('Password (6+)','पासवर्ड (6+)')}">
  <div class="row"><button id="li">${T('login')}</button><button class="s" id="re">${L('Register','रजिस्टर')}</button></div>
  <button class="c" id="go" style="margin-top:8px">${L('Login with Google','Google से लॉगिन')}</button>
