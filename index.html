@@ -62,6 +62,7 @@ import{CANCEL_BEFORE_MIN,ROOM_AUTO_MIN}from"./config.js";
 import{points,aggregatePlayers,rankList}from"./rank.js";
 import{DAILY,DAILY_DAY7,STREAK_GRACE_MS,SPIN,SPIN_W,nextStreak,dailyReward,pickWeighted,rnd01}from"./rewards.js";
 import{startPWA,morePage,updateMeta}from"./pwa.js";
+import*as pay from"./payments.js";
 
 // ====== APNA FIREBASE CONFIG YAHAN DAALO ======
 const cfg = {
@@ -126,7 +127,7 @@ onAuthStateChanged(auth,async u=>{
    unsubs.push(onSnapshot(collection(db,'codes'),q=>{allCodes=q.docs.map(d=>({id:d.id,...d.data()}));render()}));
   }
  }
- watchAdmin(!!u&&isAdmin(),unsubs);
+ watchAdmin(!!u&&isAdmin(),unsubs);pay.watch(u?.uid,!!u&&isAdmin(),unsubs);
  render();social.checkReminders();
 });
 
@@ -200,24 +201,33 @@ window.join=id=>{
  if(!user){needLogin('t/'+id);return}
  const t=tours.find(x=>x.id==id);if(!t||!prof)return;
  const why=joinBlock(t);if(why){toast(why);return}
- dlg.innerHTML=`<h3>${e(t.title)}</h3><p class="mut">${L(`Send ₹${e(t.fee)} to this UPI ID:`,`₹${e(t.fee)} इस UPI पर भेजें:`)} <b>${e(UPI)}</b></p>
- <input id="jt" placeholder="${L('Team name','टीम का नाम')}" value="${e(teamList.find(x=>x.id==prof.team)?.name||'')}"><input id="ju" placeholder="UTR / Transaction ID">
+ const paid=+t.fee>0;
+ dlg.innerHTML=`<h3>${e(t.title)}</h3>
+ <input id="jt" placeholder="${L('Team name','टीम का नाम')}" value="${e(teamList.find(x=>x.id==prof.team)?.name||'')}">
+ ${paid?pay.box(+t.fee):`<p class="mut">${L('Free entry. No payment needed.','फ्री एंट्री। पेमेंट की ज़रूरत नहीं।')}</p><p id="pe" class="no" role="alert"></p>`}
  <div class="row"><button id="jb">${L('Submit','जमा करें')}</button><button class="s" onclick="dlg.close()">${L('Cancel','रद्द करें')}</button></div>`;
  if(!dlg.open)dlg.showModal();
+ // Re-check the live tournament: it may have filled up, started or changed its fee meanwhile.
+ const live=async()=>{const ts=await getDoc(doc(db,'tournaments',id)),f=ts.data();
+  if(!ts.exists()||f.done||f.start<=Date.now())return L('Registration is closed for this tournament.','इस टूर्नामेंट की रजिस्ट्रेशन बंद हो चुकी है।');
+  if((f.filled||0)>=f.slots)return L('Slots are full.','स्लॉट भर चुके हैं।');
+  if((+f.fee||0)!==(+t.fee||0))return L('The entry fee was changed. Close this and open it again.','एंट्री फ़ीस बदल गई है। इसे बंद करके दोबारा खोलें।');
+  return''};
+ const regData=(team,utr)=>({tid:id,uid:user.uid,ign:String(prof.ign).trim(),ffuid:String(prof.ffuid).trim(),team,utr,status:'pending',at:serverTimestamp()});
  $('#jb').onclick=async()=>{
-  const btn=$('#jb'),team=$('#jt').value.trim(),utr=$('#ju').value.trim(),free=!(+t.fee>0),bail=m=>{dlg.close();toast(m)};
-  if(!online())return;
-  if(team.length<2||team.length>24)return bail(L('Team name must be 2 to 24 characters.','टीम का नाम 2 से 24 अक्षर का हो।'));
-  if(!free&&!/^[A-Za-z0-9]{8,30}$/.test(utr))return bail(L('Enter a valid UTR (8 to 30 letters/numbers, no spaces).','सही UTR डालें (8 से 30 अक्षर/अंक, बिना स्पेस)।'));
+  const btn=$('#jb'),team=$('#jt').value.trim();
+  if(team.length<2||team.length>24)return pay.msg(L('Team name must be 2 to 24 characters.','टीम का नाम 2 से 24 अक्षर का हो।'));
+  if(paid){
+   const ok=await pay.submit({kind:'registration',amt:+t.fee,tid:id,title:t.title,pre:live,write:(b,utr)=>b.set(doc(db,'regs',id+'_'+user.uid),regData(team,utr))});
+   if(ok){dlg.close();toast(L('Request sent! The admin will verify your payment.','रिक्वेस्ट भेज दी! एडमिन आपका पेमेंट जाँचेगा।'))}
+   return}
+  if(!navigator.onLine)return pay.msg(L('You are offline. Connect to the internet and try again.','आप ऑफ़लाइन हैं। इंटरनेट जोड़कर दोबारा कोशिश करें।'));
   btn.disabled=true;
   try{
-   // Check the live tournament once more: it may have filled up or started meanwhile.
-   const ts=await getDoc(doc(db,'tournaments',id)),f=ts.data();
-   if(!ts.exists()||f.done||f.start<=Date.now())return bail(L('Registration is closed for this tournament.','इस टूर्नामेंट की रजिस्ट्रेशन बंद हो चुकी है।'));
-   if((f.filled||0)>=f.slots)return bail(L('Slots are full.','स्लॉट भर चुके हैं।'));
-   await setDoc(doc(db,'regs',id+'_'+user.uid),{tid:id,uid:user.uid,ign:String(prof.ign).trim(),ffuid:String(prof.ffuid).trim(),team,utr:free?'FREE':utr,status:'pending',at:serverTimestamp()});
-   bail(L('Request sent! The admin will verify it.','रिक्वेस्ट भेज दी! एडमिन जाँच करेगा।'))}
-  catch(x){bail(x.code=='permission-denied'?L('Registration was not accepted. It may be closed, full, or already submitted.','रजिस्ट्रेशन स्वीकार नहीं हुई। हो सकता है बंद हो, भर गई हो या पहले से जमा हो।'):'Error: '+x.message)}
+   const err=await live();if(err)return pay.msg(err);
+   await setDoc(doc(db,'regs',id+'_'+user.uid),regData(team,'FREE'));
+   dlg.close();toast(L('Request sent! The admin will verify it.','रिक्वेस्ट भेज दी! एडमिन जाँच करेगा।'))}
+  catch(x){pay.msg(x.code=='permission-denied'?L('Registration was not accepted. It may be closed, full, or already submitted.','रजिस्ट्रेशन स्वीकार नहीं हुई। हो सकता है बंद हो, भर गई हो या पहले से जमा हो।'):'Error: '+x.message)}
   finally{btn.disabled=false}}
 };
 const cancelBusy=new Set();
@@ -295,21 +305,19 @@ function wallet(){
  if(!prof){A.innerHTML='<div class="sk"></div>';return}
  const tx=[...myTx].sort((a,b)=>(b.at?.seconds??1e12)-(a.at?.seconds??1e12)),ico={deposit:'⬇️',withdraw:'⬆️',prize:'🏆',bonus:'🎁'};
  A.innerHTML=`<div class="card" style="text-align:center"><p class="mut">${L('Main Wallet','मुख्य वॉलेट')}</p><h1 style="color:var(--gold);font-size:38px">${fmt(prof.wallet)}</h1><p class="mut">🎁 ${L('Bonus','बोनस')}: ${fmt(prof.bonus)}</p></div>
- <div class="grid"><div class="card"><h3>${L('Deposit','डिपॉज़िट')}</h3><p class="mut">${L('Send money to this UPI ID:','इस UPI पर पैसे भेजें:')} <b>${e(UPI)}</b></p>
- <input id="da" type="number" placeholder="${L('Amount (₹10 - ₹50,000)','राशि (₹10 - ₹50,000)')}"><input id="du" placeholder="UTR / Transaction ID"><button id="db">${L('Deposit Request','डिपॉज़िट रिक्वेस्ट')}</button></div>
+ <div class="grid"><div class="card"><h3>${L('Deposit','डिपॉज़िट')}</h3><p class="mut">${L('Pay by UPI QR, GPay, PhonePe or Paytm and send the screenshot. The admin approves it.','UPI QR, GPay, PhonePe या Paytm से पेमेंट करें और स्क्रीनशॉट भेजें। एडमिन अप्रूव करेगा।')}</p><button data-act="payDeposit">⬇️ ${L('Add money','पैसे जोड़ें')}</button></div>
  <div class="card"><h3>${L('Withdraw','निकासी')}</h3><p class="mut">${L('The admin approves it and pays to your UPI ID.','एडमिन अप्रूव करके आपके UPI पर भेजेगा।')}</p>
  <input id="wa" type="number" placeholder="${L('Amount','राशि')}"><input id="wu" placeholder="${L('Your UPI ID (name@bank)','आपका UPI ID (name@bank)')}"><button id="wb" class="c">${L('Withdraw Request','निकासी रिक्वेस्ट')}</button></div></div>
  <div class="grid"><div class="card"><h3>🎟️ ${L('Redeem Code','रिडीम कोड')}</h3><input id="rc" placeholder="${L('Code','कोड')}" style="text-transform:uppercase"><button onclick="redeem()">${L('Redeem','रिडीम करें')}</button></div>
  <div class="card"><h3>🤝 ${L('Referral','रेफ़रल')}</h3><p class="mut">${L('Your code','आपका कोड')}: <b style="color:var(--gold);font-size:18px">${e(prof.refCode||'...')}</b></p>
  <div class="row"><button class="c" onclick="cp(myRefCode())">${L('Copy','कॉपी')}</button><button class="s" onclick="shareRef(myRefCode())">${L('Share','शेयर')}</button></div>
  ${myRefd?`<p class="mut" style="margin-top:8px">${L('Code used','लगाया गया कोड')}: <b>${e(myRefd.byCode)}</b> • <span class="${stc(myRefd.status)}">${e(S(myRefd.status))}</span></p>`:`<input id="rf" placeholder="${L("Friend's referral code",'दोस्त का रेफ़रल कोड')}"><button onclick="applyRef()">${L('Apply','लागू करें')}</button>`}</div></div>
- <div class="card"><h3>${L('Transaction History','लेन-देन का इतिहास')}</h3>${tx.map(t=>`<div class="row" style="justify-content:space-between;border-top:1px solid #ffffff14;padding:8px 0"><span>${ico[t.type]||'•'} ${e(S(t.type))}<br><span class="mut">${t.at?new Date(t.at.seconds*1000).toLocaleString():'...'}</span></span><span style="text-align:right"><b class="${t.type=='withdraw'?'no':'ok'}">${t.type=='withdraw'?'-':'+'}${fmt(t.amt)}</b><br><span class="${stc(t.status)}">${e(S(t.status))}</span></span></div>`).join('')||`<p class="mut">${L('No transactions yet.','अभी कोई लेन-देन नहीं।')}</p>`}</div>`;
+ ${pay.myPayments()}<div class="card"><h3>${L('Transaction History','लेन-देन का इतिहास')}</h3>${tx.map(t=>`<div class="row" style="justify-content:space-between;border-top:1px solid #ffffff14;padding:8px 0"><span>${ico[t.type]||'•'} ${e(S(t.type))}<br><span class="mut">${t.at?new Date(t.at.seconds*1000).toLocaleString():'...'}</span></span><span style="text-align:right"><b class="${t.type=='withdraw'?'no':'ok'}">${t.type=='withdraw'?'-':'+'}${fmt(t.amt)}</b><br><span class="${stc(t.status)}">${e(S(t.status))}</span></span></div>`).join('')||`<p class="mut">${L('No transactions yet.','अभी कोई लेन-देन नहीं।')}</p>`}</div>`;
  const send=async(type,amt,extra)=>{
   if(!online())return;
   if(!(Number.isInteger(amt)&&amt>=10&&amt<=50000)){toast(L('Amount must be a whole number between ₹10 and ₹50,000.','राशि ₹10 से ₹50,000 के बीच पूरी संख्या में रखें।'));return}
   try{await addDoc(collection(db,'txns'),{uid:user.uid,ign:prof.ign,type,amt,status:'pending',at:serverTimestamp(),...extra});clearInputs(...(type=='deposit'?['#da','#du']:['#wa','#wu']));toast(L('Request sent! The admin will verify it.','रिक्वेस्ट भेज दी! एडमिन जाँच करेगा।'))}
   catch(x){toast('Error: '+x.message)}};
- $('#db').onclick=()=>{const u=$('#du').value.trim();if(u.length<8){toast(L('Enter a valid UTR (8+ characters).','सही UTR डालें (8+ अक्षर)।'));return}send('deposit',+$('#da').value,{utr:u})};
  $('#wb').onclick=()=>{
   const a=+$('#wa').value,u=$('#wu').value.trim(),pend=myTx.filter(t=>t.type=='withdraw'&&t.status=='pending').reduce((s,t)=>s+t.amt,0);
   if(!u.includes('@')){toast(L('Enter a valid UPI ID.','सही UPI ID डालें।'));return}
@@ -684,7 +692,7 @@ function admin(){
 }
 const rvBusy=new Set();
 window.rv=async(rid,tid,ok)=>{
- const r=allRegs.find(x=>x.id==rid),t=tours.find(x=>x.id==tid);if(!r||!t||rvBusy.has(rid)||!online())return;
+ const r=allRegs.find(x=>x.id==rid),t=tours.find(x=>x.id==tid);if(!r||!t)return'noreg';if(rvBusy.has(rid)||!online())return;
  rvBusy.add(rid);
  try{
   // One UTR = one approved registration.
@@ -706,6 +714,7 @@ window.rv=async(rid,tid,ok)=>{
    return'ok'});
   if(res=='done')toast(L('This request was already processed.','यह रिक्वेस्ट पहले ही प्रोसेस हो चुकी है।'));
   else if(res=='full')toast(L('Slots are full. Reject this one or raise the slot count.','स्लॉट भर गए हैं। इसे रिजेक्ट करें या स्लॉट बढ़ाएँ।'));
+ if(res=='ok')pay.sync(rid,st);return res
  }catch(x){toast(x.message)}
  finally{rvBusy.delete(rid)}};
 // ----- Room ID & password: auto-generated, admin may edit -----
@@ -743,9 +752,9 @@ window.delT=id=>{if(confirm(L('Delete this tournament?','टूर्नाम�
 /* ===== Round 3 start-up ===== */
 const nextRoute=()=>store.get('next')||'profile';
 const needLogin=back=>{store.set('next',back);location.hash='login'};
-Object.assign(C,{db,auth,A,dlg:$('#dlg'),L,e,toast,fmt,S,render,tourCard,needLogin,next:nextRoute,isAdmin});
+Object.assign(C,{db,auth,A,dlg:$('#dlg'),L,e,toast,fmt,S,render,tourCard,needLogin,next:nextRoute,isAdmin,upi:UPI});
 for(const[k,get]of Object.entries({lang:()=>lang,user:()=>user,prof:()=>prof,tours:()=>tours,posts:()=>posts,allPosts:()=>allPosts,myRegs:()=>myRegs,loaded:()=>loaded}))Object.defineProperty(C,k,{get});
-social.watchPublic();social.countVisit();
+social.watchPublic();social.countVisit();pay.watchSettings();
 addEventListener('online',()=>social.countVisit());
 setInterval(social.checkReminders,30000);
 startPWA();render();

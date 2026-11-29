@@ -3,6 +3,7 @@ import { signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/fir
 import { doc, getDoc, getDocFromServer, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, getCountFromServer, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { C, L, e, actions, put, toast, online, when, secs, safeUrl, links } from './core.js';
 import { S, reasonText } from './social.js';
+import * as pay from './payments.js';
 
 const A = { contacts: [], reports: [], testi: [], ann: [], data: null, busy: false, error: '' };
 export function watchAdmin(isAdmin, unsubs) {
@@ -210,7 +211,7 @@ function notificationManager() {
   ${E.kind === 'ann' ? annForm() : ''}
   ${A.ann.slice(0, 60).map(a => row(`<b>${e(a.title)}</b><br>${e(a.body || '')}<br>${stateTag(a)} • ${when2(a)}`, 'announcements', a.id, editBtn('announcements', a) + pubBtn('announcements', a))).join('') || `<p class="mut">${L('Nothing yet.', 'अभी कुछ नहीं।')}</p>`}</div>`;
 }
-export const adminManagers = () => contactManager() + notificationManager() + postManager('news') + postManager('patch') + postManager('gallery');
+export const adminManagers = () => pay.paymentManager() + contactManager() + notificationManager() + postManager('news') + postManager('patch') + postManager('gallery');
 
 actions.addItem = id => { E.n++; E.kind = id === 'ann' ? 'ann' : 'post'; E.group = id === 'ann' ? '' : id; E.id = ''; C.render(); };
 actions.editItem = key => {
