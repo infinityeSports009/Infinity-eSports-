@@ -53,11 +53,11 @@ import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-ap
 import{getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signInWithPopup,GoogleAuthProvider,signOut,sendPasswordResetEmail}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import{getFirestore,initializeFirestore,persistentLocalCache,persistentMultipleTabManager,doc,getDoc,setDoc,updateDoc,addDoc,deleteDoc,collection,onSnapshot,query,where,orderBy,serverTimestamp,increment,writeBatch,limit,arrayUnion,arrayRemove,deleteField,getDocs,runTransaction}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 // Round 3 modules
-import{C,put,badge,store}from"./core.js";
+import{C,put,badge,store,setLinks}from"./core.js";
 import{status,tourTools,detailPage,calendarPage,showQR}from"./tournament.js";
 import*as social from"./social.js";
 import*as content from"./content.js";
-import{watchAdmin,analyticsPage,adminPanels,adminLoginPage}from"./admin.js";
+import{watchAdmin,analyticsPage,adminPanels,adminLoginPage,adminManagers}from"./admin.js";
 import{CANCEL_BEFORE_MIN,ROOM_AUTO_MIN}from"./config.js";
 import{points,aggregatePlayers,rankList}from"./rank.js";
 import{DAILY,DAILY_DAY7,STREAK_GRACE_MS,SPIN,SPIN_W,nextStreak,dailyReward,pickWeighted,rnd01}from"./rewards.js";
@@ -81,7 +81,7 @@ let db;try{db=initializeFirestore(app,{localCache:persistentLocalCache({tabManag
 const $=s=>document.querySelector(s),A=$('#app');
 try{document.documentElement.dataset.theme=localStorage.getItem('th')||'dark'}catch(_){}
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let user=null,prof=null,tours=[],myRegs={},allRegs=[],loaded=false,unsubs=[],myTx=[],allTx=[],pendTx=[],teamList=[],tmLoaded=false,posts=[],myRefd=null,allRef=[],allCodes=[],allRooms=[],roomsLoaded=false,draws=[],myEntries={},allEntries=[];
+let user=null,prof=null,tours=[],myRegs={},allRegs=[],loaded=false,unsubs=[],myTx=[],allTx=[],pendTx=[],teamList=[],tmLoaded=false,posts=[],allPosts=[],myRefd=null,allRef=[],allCodes=[],allRooms=[],roomsLoaded=false,draws=[],myEntries={},allEntries=[];
 const isAdmin=()=>prof?.role==='admin';
 const L=(en,hi)=>lang=='hi'?hi:en;
 const STATUS={pending:'लंबित',approved:'अप्रूव्ड',rejected:'रिजेक्ट',cancelled:'रद्द',deposit:'डिपॉज़िट',withdraw:'निकासी',prize:'इनाम',bonus:'बोनस',Upcoming:'आने वाला',Live:'लाइव',Completed:'पूरा हुआ',open:'खुला',resolved:'हल हो गया',news:'न्यूज़',event:'इवेंट',all:'सभी'};
@@ -96,7 +96,10 @@ window.dlg=$('#dlg');
 onSnapshot(query(collection(db,'tournaments'),orderBy('start')),s=>{tours=s.docs.map(d=>({id:d.id,...d.data()}));loaded=true;render()},()=>{loaded=true;render()});
 
 onSnapshot(query(collection(db,'draws'),orderBy('created','desc'),limit(5)),s=>{draws=s.docs.map(d=>({id:d.id,...d.data()}));render()},()=>{});
-onSnapshot(query(collection(db,'posts'),orderBy('at','desc'),limit(300)),s=>{posts=s.docs.map(d=>({id:d.id,...d.data()}));render()},()=>{});
+// `posts` = what visitors see (a post is visible unless the admin set published:false); `allPosts` = everything, for the admin panel.
+onSnapshot(query(collection(db,'posts'),orderBy('at','desc'),limit(300)),s=>{allPosts=s.docs.map(d=>({id:d.id,...d.data()}));posts=allPosts.filter(p=>p.published!==false);render()},()=>{});
+// Social links (Instagram / YouTube / Telegram / WhatsApp) saved from Admin > Contact Manager.
+onSnapshot(doc(db,'settings','links'),d=>{setLinks(d.exists()?d.data():{});render()},()=>{});
 
 onAuthStateChanged(auth,async u=>{
  unsubs.forEach(f=>f());unsubs=[];user=u;prof=null;myRegs={};allRegs=[];myTx=[];allTx=[];pendTx=[];allRooms=[];roomsLoaded=false;myEntries={};allEntries=[];teamList=[];tmLoaded=false;
@@ -502,7 +505,7 @@ const postAdmin=()=>`<div class="card"><h3>${L('Content Manager','कंटे�
  <input id="pti" placeholder="${L('Title / name','शीर्षक / नाम')}"><textarea id="pb" rows="3" placeholder="${L('Details','विवरण')}"></textarea><input id="pth" placeholder="शीर्षक (हिंदी, वैकल्पिक)"><textarea id="pbh" rows="2" placeholder="विवरण (हिंदी, वैकल्पिक)"></textarea>
  <input id="pi2" placeholder="${L('Image URL (https://) — required for banner','इमेज URL (https://) — बैनर के लिए ज़रूरी')}"><input id="pvd" placeholder="${L('Video URL (YouTube or .mp4) — for videos/highlights','वीडियो URL (YouTube या .mp4) — वीडियो/हाइलाइट के लिए')}"><input id="plk" placeholder="${L('Click link (https://) — banner/sponsor/partner','क्लिक लिंक (https://) — बैनर/स्पॉन्सर/पार्टनर')}">
  <input id="pver" placeholder="${L('Version, e.g. 3.0 — patch notes','वर्ज़न, जैसे 3.0 — पैच नोट्स')}"><select id="ptid"><option value="">${L('Linked tournament (optional)','जुड़ा टूर्नामेंट (वैकल्पिक)')}</option>${tours.map(t=>`<option value="${e(t.id)}">${e(t.title)}</option>`).join('')}</select><button onclick="mkPost()">${L('Publish','पब्लिश करें')}</button>
- ${posts.slice(0,40).map(p=>`<div class="row" style="justify-content:space-between;border-top:1px solid #ffffff14;padding:8px 0"><span class="mut"><span class="tag">${e(p.type)}</span>${e(p.title)}</span><button class="d" onclick="delPost('${e(p.id)}')">X</button></div>`).join('')}</div>`;
+ ${allPosts.slice(0,40).map(p=>`<div class="row" style="justify-content:space-between;border-top:1px solid #ffffff14;padding:8px 0"><span class="mut"><span class="tag">${e(p.type)}</span>${e(p.title)}${p.published===false?` (${L('Draft','ड्राफ़्ट')})`:''}</span><button class="d" onclick="delPost('${e(p.id)}')">X</button></div>`).join('')}</div>`;
 window.mkPost=async()=>{
  const v=i=>$(i).value.trim(),type=v('#pt'),t=v('#pti'),img=v('#pi2'),video=v('#pvd'),link=v('#plk');
  if(!online())return;
@@ -669,7 +672,7 @@ function admin(){
  <div class="row"><select id="ag"><option>Free Fire MAX</option><option>BGMI</option><option>CODM</option><option>Valorant</option></select><select id="am"><option>Squad</option><option>Duo</option><option>Solo</option></select></div>
  <div class="row"><input id="af" type="number" placeholder="${L('Entry','एंट्री')} ₹" style="flex:1"><input id="ap" type="number" placeholder="${L('Prize','इनाम')} ₹" style="flex:1"><input id="as" type="number" placeholder="${L('Slots','स्लॉट')}" style="flex:1"></div>
  <input id="ad" type="datetime-local"><button id="ac">${L('Create','बनाएँ')}</button></div>
- ${adminPanels()}${walletAdmin()}${refAdmin()}${codeAdmin()}${luckyAdmin()}${postAdmin()}${teamAdmin()}<h3>${T('tournaments')}</h3>${tours.map(t=>`<div class="card"><b>${e(t.title)}</b> <span class="mut">${t.filled||0}/${t.slots}</span>
+ ${adminManagers()}${adminPanels()}${walletAdmin()}${refAdmin()}${codeAdmin()}${luckyAdmin()}${postAdmin()}${teamAdmin()}<h3>${T('tournaments')}</h3>${tours.map(t=>`<div class="card"><b>${e(t.title)}</b> <span class="mut">${t.filled||0}/${t.slots}</span>
  <div class="row" style="margin:8px 0"><button class="c" onclick="setRoom('${e(t.id)}')">${L('Set room','रूम सेट करें')}</button><button class="s" onclick="finish('${e(t.id)}')">${L('Mark Completed','पूरा हुआ करें')}</button><button class="d" onclick="delT('${e(t.id)}')">${L('Delete','हटाएँ')}</button></div>
  ${allRegs.filter(r=>r.tid==t.id).map(r=>`<div class="mut" style="border-top:1px solid #ffffff14;padding:8px 0">${e(r.team)} • ${e(r.ign)} • UID ${e(r.ffuid)} • UTR <b>${e(r.utr)}</b> • <span class="${stc(r.status)}">${e(S(r.status))}</span>
  ${r.status=='approved'?`<button class="s" onclick="prize('${e(r.uid)}')">🏆 ${L('Credit','क्रेडिट')}</button><button class="s" onclick="score('${r.id}')">📊 ${L('Score','स्कोर')}</button>`:''}${r.status=='pending'?`<div class="row"><button onclick="rv('${r.id}','${e(t.id)}',1)">${L('Approve','अप्रूव')}</button><button class="d" onclick="rv('${r.id}','${e(t.id)}',0)">${L('Reject','रिजेक्ट')}</button></div>`:''}</div>`).join('')}</div>`).join('')}`;
@@ -741,7 +744,7 @@ window.delT=id=>{if(confirm(L('Delete this tournament?','टूर्नाम�
 const nextRoute=()=>store.get('next')||'profile';
 const needLogin=back=>{store.set('next',back);location.hash='login'};
 Object.assign(C,{db,auth,A,dlg:$('#dlg'),L,e,toast,fmt,S,render,tourCard,needLogin,next:nextRoute,isAdmin});
-for(const[k,get]of Object.entries({lang:()=>lang,user:()=>user,prof:()=>prof,tours:()=>tours,posts:()=>posts,myRegs:()=>myRegs,loaded:()=>loaded}))Object.defineProperty(C,k,{get});
+for(const[k,get]of Object.entries({lang:()=>lang,user:()=>user,prof:()=>prof,tours:()=>tours,posts:()=>posts,allPosts:()=>allPosts,myRegs:()=>myRegs,loaded:()=>loaded}))Object.defineProperty(C,k,{get});
 social.watchPublic();social.countVisit();
 addEventListener('online',()=>social.countVisit());
 setInterval(social.checkReminders,30000);

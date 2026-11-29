@@ -61,3 +61,18 @@ export const badge = wins => {
   if (wins >= 5) return `<span class="badge">💎 ${L('Champion', 'चैंपियन')}</span>`;
   return wins >= 1 ? `<span class="badge">🏆 ${L('Winner', 'विजेता')}</span>` : '';
 };
+
+// Social links saved by the admin (Firestore settings/links). index.html keeps this object up to date.
+export const links = {};
+export const setLinks = o => { Object.keys(links).forEach(k => delete links[k]); Object.assign(links, o || {}); };
+// Saved link if the admin set one (https only), otherwise the fallback (the old hard-coded link).
+export const socialHref = (key, fallback = '') => safeUrl(links[key]) || fallback;
+// Any logo/button marked data-social="instagram|youtube|telegram|whatsapp" opens the saved link on click.
+document.addEventListener('click', ev => {
+  const el = ev.target.closest('[data-social]');
+  if (!el) return;
+  const url = socialHref(el.dataset.social, el.getAttribute('href') || '');
+  if (!safeUrl(url)) return;
+  ev.preventDefault();
+  window.open(url, '_blank', 'noopener,noreferrer');
+}, true);
