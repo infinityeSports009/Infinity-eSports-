@@ -9,11 +9,16 @@ import { C, L, e, actions, toast, online, when, secs } from './core.js';
 const CLOUD = 'h7qgwwgc', PRESET = 'infinity_esports';
 const IMG_HOST = `https://res.cloudinary.com/${CLOUD}/`;
 const METHODS = {
-  gpay: { name: 'Google Pay', ico: '🟦', scheme: 'tez://upi/pay' },
-  phonepe: { name: 'PhonePe', ico: '🟪', scheme: 'phonepe://pay' },
-  paytm: { name: 'Paytm', ico: '🟦', scheme: 'paytmmp://pay' },
-  other: { name: 'Other UPI', ico: '💳', scheme: 'upi://pay' }
+  gpay: { name: 'Google Pay', img: 'gpay.svg', scheme: 'tez://upi/pay' },
+  phonepe: { name: 'PhonePe', img: 'phonepe.svg', scheme: 'phonepe://pay' },
+  paytm: { name: 'Paytm', img: 'paytm.svg', scheme: 'paytmmp://pay' },
+  other: { name: 'Other UPI', img: '', scheme: 'upi://pay' }
 };
+// Brand logos live in ./assets/payment-logos/ (resolved relative to this file, so they also work under a GitHub Pages /repo-name/ path).
+const LOGO_DIR = new URL('./assets/payment-logos/', import.meta.url).href;
+const LOGO_CSS = 'width:22px;height:22px;object-fit:contain;vertical-align:middle;margin-right:6px;flex:none';
+const UPI_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" style="vertical-align:middle;margin-right:6px;flex:none" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M8 8h8M8 12h8M10.5 8c4.5 0 4.5 8 0 8"/></svg>`;
+const ico = k => (METHODS[k].img ? `<img src="${LOGO_DIR}${METHODS[k].img}" alt="" width="22" height="22" style="${LOGO_CSS}" onerror="this.style.display='none'">` : UPI_ICON);
 const KEYS = Object.keys(METHODS);
 const P = { cfg: {}, mine: [], all: [], sel: 'phonepe', fixed: 0, busy: false, reason: '', sig: {} };
 
@@ -98,7 +103,7 @@ export function box(amt) {
   ${amt ? `<p>${L('Pay exactly', 'ठीक इतना भेजें')}: <b style="color:var(--gold);font-size:20px">${C.fmt(amt)}</b></p>` : ''}
   ${qr ? `<img src="${e(qr)}" alt="UPI QR" style="width:min(100%,220px);display:block;margin:8px auto;border-radius:10px;background:#fff">` : ''}
   <p class="mut">${L('UPI ID', 'UPI ID')}: <b>${e(upiId())}</b> <button type="button" class="s" data-act="payCopy" style="padding:4px 10px">${L('Copy', 'कॉपी')}</button></p>
-  <div class="row">${on.map(k => `<button type="button" class="${k === P.sel ? 'c' : 's'}" data-act="payMethod" data-id="${k}">${METHODS[k].ico} ${METHODS[k].name}</button>`).join('')}</div>
+  <div class="row">${on.map(k => `<button type="button" class="${k === P.sel ? 'c' : 's'}" data-act="payMethod" data-id="${k}">${ico(k)}${METHODS[k].name}</button>`).join('')}</div>
   <button type="button" class="s" data-act="payOpen" style="margin-top:6px">📲 ${L('Open the selected app to pay', 'चुना हुआ ऐप खोलकर पेमेंट करें')}</button>
   <p class="mut" style="margin-top:8px">${L('After paying, enter the transaction ID and attach the screenshot.', 'पेमेंट के बाद ट्रांज़ैक्शन ID डालें और स्क्रीनशॉट जोड़ें।')}</p>
   <input id="pu" maxlength="30" autocomplete="off" placeholder="${L('UTR / Transaction ID', 'UTR / ट्रांज़ैक्शन ID')}">
@@ -210,7 +215,7 @@ actions.payCfg = () => {
   <label class="mut">UPI ID</label><input id="cu" maxlength="60" value="${e(upiId())}" placeholder="name@bank">
   <label class="mut">${L('Payee name (shown in the UPI app)', 'पाने वाले का नाम (UPI ऐप में दिखेगा)')}</label><input id="cn" maxlength="40" value="${e(P.cfg.name || '')}" placeholder="Infinity Esports">
   <p class="mut">${L('Payment options for players:', 'प्लेयर के लिए पेमेंट विकल्प:')}</p>
-  ${KEYS.map(k => `<label class="row" style="gap:8px"><input type="checkbox" id="cm_${k}" style="width:auto" ${P.cfg.methods?.[k] !== false ? 'checked' : ''}> ${METHODS[k].ico} ${METHODS[k].name}</label>`).join('')}
+  ${KEYS.map(k => `<label class="row" style="gap:8px"><input type="checkbox" id="cm_${k}" style="width:auto" ${P.cfg.methods?.[k] !== false ? 'checked' : ''}> ${ico(k)}${METHODS[k].name}</label>`).join('')}
   <p class="mut" style="margin-top:8px">${L('UPI QR (upload a new image to change it)', 'UPI QR (बदलने के लिए नई इमेज अपलोड करें)')}</p>
   <img id="cq" alt="QR" ${qr ? `src="${e(qr)}"` : 'hidden'} style="max-width:200px;display:block;margin:6px 0;border-radius:8px;background:#fff">
   <input id="cf" type="file" accept="image/png,image/jpeg,image/webp" data-prev="cq">
