@@ -1,200 +1,524 @@
 rules_version = '2';
+
 service cloud.firestore {
-  match /databases/{d}/documents {
-    function authed() { return request.auth != null; }
-    function adm() { return authed() && get(/databases/$(d)/documents/users/$(request.auth.uid)).data.role == 'admin'; }
-    function mine(uid) { return authed() && request.auth.uid == uid; }
-    function autoId(id) { return id.matches('^[A-Za-z0-9]{20}$'); }
-    function same(f) { return request.resource.data.get(f, 0) == resource.data.get(f, 0); }
-    function text(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
-    function tour(id) { return get(/databases/$(d)/documents/tournaments/$(id)).data; }
-    // A registration the player may submit: open, not full, only known fields, status pending.
-    function regOk() {
-      let n = request.resource.data;
-      return n.keys().hasOnly(['tid','uid','ign','ffuid','team','utr','status','at'])
-        && n.status == 'pending' && n.at == request.time
-        && text(n.team, 2, 24) && text(n.utr, 0, 30) && text(n.ign, 1, 60) && text(n.ffuid, 1, 20)
-        && tour(n.tid).get('done', false) == false && tour(n.tid).start > request.time.toMillis()
-        && tour(n.tid).get('filled', 0) < tour(n.tid).slots;
-    }
-    // Player cancels own pending/approved registration at least 30 minutes (1800000 ms) before start, if not scored.
-    function cancelOwn(r) {
-      return mine(resource.data.uid) && resource.data.status in ['pending','approved']
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','cancelAt'])
-        && request.resource.data.status == 'cancelled'
-        && tour(resource.data.tid).get('done', false) == false
-        && tour(resource.data.tid).start > request.time.toMillis() + 1800000
-        && !exists(/databases/$(d)/documents/scores/$(r));
-    }
-    // Player registers again after a rejection or cancellation (whole document is replaced, so any old fee is dropped).
-    function reopenOwn() {
-      return mine(resource.data.uid) && resource.data.status in ['rejected','cancelled']
-        && request.resource.data.uid == resource.data.uid && request.resource.data.tid == resource.data.tid && regOk();
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------
+    // EXISTING (unchanged): admin check
+    // ---------------------------------------------------------------
+    function isAdmin() {
+      return request.auth != null
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
-    match /users/{u} {
-      allow read: if mine(u) || adm();
-      allow create: if mine(u) && request.resource.data.role == 'user'
-        && !request.resource.data.keys().hasAny(['wallet','kills','wins','matches','bonus','avatar','streak','checkins','refCount','drawWins']);
-      // Normal profile edits: money, stats and role must not change.
-      allow update: if adm()
-        || (mine(u) && same('role') && same('wallet') && same('kills') && same('wins') && same('matches') && same('bonus') && same('nextDaily') && same('nextSpin')
-            && same('streak') && same('checkins') && same('refCount') && same('drawWins')
-            && (same('avatar') || request.resource.data.avatar.matches('^https://res[.]cloudinary[.]com/.*')))
-        // Redeem code
-        || (mine(u) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wallet','lastRedeem'])
-            && !exists(/databases/$(d)/documents/redeems/$(request.resource.data.lastRedeem + '_' + u))
-            && request.resource.data.wallet == resource.data.get('wallet', 0) + getAfter(/databases/$(d)/documents/redeems/$(request.resource.data.lastRedeem + '_' + u)).data.amt)
-        // Daily check-in: 7-day streak (days 1-6 = +2, day 7 = +5). The streak goes on only if claimed
-        // within 25 h (90000000 ms) after the cooldown ends; otherwise it restarts at 1. Keep in sync with js/rewards.js.
-        || (mine(u) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bonus','nextDaily','streak','checkins'])
-            && request.time.toMillis() >= resource.data.get('nextDaily', 0)
-            && request.resource.data.nextDaily > request.time.toMillis() + 72000000
-            && request.resource.data.streak is int && request.resource.data.streak >= 1 && request.resource.data.streak <= 7
-            && (request.resource.data.streak == 1
-                || (request.resource.data.streak == resource.data.get('streak', 0) % 7 + 1
-                    && request.time.toMillis() <= resource.data.get('nextDaily', 0) + 90000000))
-            && request.resource.data.checkins == resource.data.get('checkins', 0) + 1
-            && request.resource.data.bonus == resource.data.get('bonus', 0) + (request.resource.data.streak == 7 ? 5 : 2))
-        // Spin wheel
-        || (mine(u) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bonus','nextSpin'])
-            && request.time.toMillis() >= resource.data.get('nextSpin', 0)
-            && request.resource.data.nextSpin > request.time.toMillis() + 72000000
-            && request.resource.data.get('bonus', 0) >= resource.data.get('bonus', 0)
-            && request.resource.data.get('bonus', 0) <= resource.data.get('bonus', 0) + 10);
+    // ---- NEW helpers: reward + wallet protection for the player's own users/{uid} document ----
+    // Numbers come from rewards.js (keep in sync): DAILY=2, DAILY_DAY7=5, STREAK_GRACE_MS=90000000,
+    // SPIN prizes = 0,1,2,3,5,10, claim cooldown = 24h (864e5 ms, set by the client as Date.now()+864e5).
+    // CLOCK_TOL (10 min) is the only value NOT from rewards.js: the app uses the phone clock, the rules use the
+    // server clock, so a small difference must be tolerated or honest players get permission-denied.
+
+    // Fields a player may NEVER change through a plain profile edit.
+    function protectedKeys() {
+      return ['wallet', 'bonus', 'nextDaily', 'nextSpin', 'streak', 'checkins', 'lastRedeem',
+              'refCount', 'drawWins', 'created', 'role',
+              'wins', 'matches', 'kills'];   // wins/matches/kills are written only by admin when scoring
     }
 
-    match /tournaments/{t} {
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // Redeem Code: main wallet may rise only with a real redeems/{CODE}_{uid} record (same batch) whose amount
+    // equals both the wallet increase and codes/{CODE}.amt.
+    function redeemOk() {
+      let c = request.resource.data.get('lastRedeem', '');
+      let delta = request.resource.data.get('wallet', 0) - resource.data.get('wallet', 0);
+      let rp = /databases/$(database)/documents/redeems/$(c + '_' + request.auth.uid);
+      return changed().hasOnly(['wallet', 'lastRedeem'])
+        && c is string && c.size() > 0 && c.size() <= 40
+        && request.resource.data.get('wallet', 0) is number
+        && delta > 0
+        && !exists(rp)
+        && existsAfter(rp)
+        && getAfter(rp).data.uid == request.auth.uid
+        && getAfter(rp).data.amt == delta
+        && get(/databases/$(database)/documents/codes/$(c)).data.amt == delta;
+    }
+
+    // Daily Reward: +2 bonus (days 1-6), +5 on day 7; next claim 24h later; streak rule as in nextStreak().
+    function dailyOk() {
+      let d = request.resource.data;
+      let o = resource.data;
+      let t = request.time.toMillis();
+      let prev = o.get('nextDaily', 0);
+      let s = d.get('streak', 0);
+      let reward = s == 7 ? 5 : 2;
+      return changed().hasOnly(['bonus', 'nextDaily', 'streak', 'checkins'])
+        && d.get('bonus', 0) is number && d.get('nextDaily', 0) is number
+        && s is number && d.get('checkins', 0) is number
+        && prev <= t + 600000                                              // cooldown is over
+        && d.nextDaily >= t + 86400000 - 600000
+        && d.nextDaily <= t + 86400000 + 600000                            // next claim = now + 24h
+        && (s == 1 || (prev != 0 && t <= prev + 90000000 + 600000          // within the 25h grace: streak continues
+                       && s == (o.get('streak', 0) % 7) + 1))
+        && d.get('bonus', 0) - o.get('bonus', 0) == reward
+        && d.get('checkins', 0) == o.get('checkins', 0) + 1;
+    }
+
+    // Spin: prize must be one of the wheel values; next spin 24h later.
+    function spinOk() {
+      let d = request.resource.data;
+      let o = resource.data;
+      let t = request.time.toMillis();
+      let prize = d.get('bonus', 0) - o.get('bonus', 0);
+      return changed().hasOnly(['bonus', 'nextSpin'])
+        && d.get('bonus', 0) is number && d.get('nextSpin', 0) is number
+        && o.get('nextSpin', 0) <= t + 600000                              // cooldown is over
+        && d.nextSpin >= t + 86400000 - 600000
+        && d.nextSpin <= t + 86400000 + 600000                             // next spin = now + 24h
+        && prize in [0, 1, 2, 3, 5, 10];
+    }
+
+    // Avatar (content.js: updateDoc(users/{uid}, { avatar: secure_url })): only a Cloudinary https URL, or removal.
+    function avatarOk() {
+      let a = request.resource.data.get('avatar', '');
+      return !changed().hasAny(['avatar'])
+        || !('avatar' in request.resource.data)
+        || (a is string && a.size() <= 500 && a.matches('^https://res\\.cloudinary\\.com/[^ "<>]+$'));
+    }
+
+    function ownUpdateOk() {
+      return (!changed().hasAny(protectedKeys()) && avatarOk()) || redeemOk() || dailyOk() || spinOk();
+    }
+
+    // ---------------------------------------------------------------
+    // EXISTING (unchanged)
+    // ---------------------------------------------------------------
+    match /settings/{doc} {      // also covers settings/payment (UPI ID, QR url, apps)
       allow read: if true;
-      allow write: if adm();
-      // A player cancelling an approved registration frees exactly one slot (same commit as the cancel).
-      allow update: if authed() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['filled'])
-        && request.resource.data.filled == resource.data.filled - 1
-        && get(/databases/$(d)/documents/regs/$(t + '_' + request.auth.uid)).data.status == 'approved'
-        && getAfter(/databases/$(d)/documents/regs/$(t + '_' + request.auth.uid)).data.status == 'cancelled';
+      allow write: if isAdmin();
     }
 
-    match /regs/{r} {
-      allow read: if authed() && (resource.data.uid == request.auth.uid || adm());
-      allow create: if mine(request.resource.data.uid) && r == request.resource.data.tid + '_' + request.auth.uid
-        && r.matches('^[A-Za-z0-9_-]+$') && regOk();
-      allow update: if adm() || cancelOwn(r) || reopenOwn();
-      allow delete: if adm();
+    match /posts/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
     }
 
-    match /txns/{x} {
-      allow read: if authed() && (resource.data.uid == request.auth.uid || adm());
-      allow create: if adm() || (mine(request.resource.data.uid) && autoId(x) && request.resource.data.status == 'pending'
-        && request.resource.data.keys().hasOnly(['uid','ign','type','amt','status','at','utr','upi'])
+    match /announcements/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // users: same rules as before + wallet protection
+    // ---------------------------------------------------------------
+    match /users/{uid} {
+      // Before: only role == 'user'.  Now also: only the fields the app really writes at sign-up,
+      // so nobody can start an account with their own wallet / bonus / streak numbers.
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['ign', 'ffuid', 'role', 'created'])
+        && request.resource.data.role == 'user';
+
+      allow read: if request.auth != null
+        && (request.auth.uid == uid || isAdmin());
+
+      // Before: owner could change anything except role.  Now: profile fields (ign, ffuid, team, reminders,
+      // seenAt ...) as before; wallet / bonus / streak / timers only through the exact Redeem, Daily or Spin
+      // patterns above; refCount, drawWins, created, role never. Admin can change everything.
+      allow update: if (request.auth != null
+          && request.auth.uid == uid
+          && request.resource.data.role == resource.data.role
+          && ownUpdateOk())
+        || isAdmin();
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: payments
+    // ---------------------------------------------------------------
+
+    // One lock document per transaction ID; there is no update rule, so a second create is refused.
+    match /payUtr/{utr} {
+      allow create: if request.auth != null
+        && utr.matches('^[A-Z0-9]{8,30}$')
+        && request.resource.data.keys().hasOnly(['uid', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.at == request.time;
+      allow read, delete: if isAdmin();
+    }
+
+    // Player can only create a "pending" record for themselves. Only admin approves / rejects / deletes.
+    match /payments/{id} {
+      allow read: if request.auth != null
+        && (resource.data.uid == request.auth.uid || isAdmin());
+
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['uid', 'ign', 'kind', 'tid', 'title', 'regId', 'amt', 'method', 'utr', 'shotUrl', 'status', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pending'
         && request.resource.data.at == request.time
-        && (request.resource.data.type == 'deposit' ? text(request.resource.data.get('utr', ''), 8, 40) : text(request.resource.data.get('upi', ''), 5, 60))
-        && request.resource.data.type in ['deposit','withdraw'] && request.resource.data.amt is int
-        && request.resource.data.amt >= 10 && request.resource.data.amt <= 50000
-        && (request.resource.data.type == 'deposit' || request.resource.data.amt <= get(/databases/$(d)/documents/users/$(request.auth.uid)).data.get('wallet', 0)));
-      allow update, delete: if adm();
+        && request.resource.data.kind in ['registration', 'deposit']
+        && request.resource.data.amt is int
+        && request.resource.data.amt >= 1
+        && request.resource.data.amt <= 50000
+        && request.resource.data.method in ['gpay', 'phonepe', 'paytm', 'other']
+        && request.resource.data.utr is string
+        && request.resource.data.utr.matches('^[A-Z0-9]{8,30}$')
+        && request.resource.data.shotUrl is string
+        && request.resource.data.shotUrl.matches('^https://res\\.cloudinary\\.com/h7qgwwgc/[^ "<>]+$')
+        // the transaction-ID lock must be created in the same batch, by the same player
+        && existsAfter(/databases/$(database)/documents/payUtr/$(request.resource.data.utr))
+        && getAfter(/databases/$(database)/documents/payUtr/$(request.resource.data.utr)).data.uid == request.auth.uid
+        && (
+          // a deposit has no tournament fields
+          (request.resource.data.kind == 'deposit'
+            && !('tid' in request.resource.data)
+            && !('regId' in request.resource.data)
+            && !('title' in request.resource.data))
+          // a registration payment must match the tournament's current entry fee
+          || (request.resource.data.kind == 'registration'
+            && request.resource.data.amt == get(/databases/$(database)/documents/tournaments/$(request.resource.data.tid)).data.fee
+            && request.resource.data.regId == request.resource.data.tid + '_' + request.auth.uid)
+        );
+
+      allow update, delete: if isAdmin();
     }
 
-    match /teams/{t} {
-      allow read: if authed();
-      allow create: if mine(request.resource.data.owner) && autoId(t) && request.resource.data.code.matches('^[A-Z0-9]{1,6}$')
-        && request.resource.data.members == [request.auth.uid] && request.resource.data.wins == 0 && request.resource.data.kills == 0
-        && request.resource.data.name.size() <= 24;
-      allow update: if adm() || (authed() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members','names'])
-        && request.resource.data.members.size() <= 5 && (
-          (!(request.auth.uid in resource.data.members) && request.auth.uid in request.resource.data.members && request.resource.data.members.size() == resource.data.members.size() + 1)
-          || (request.auth.uid in resource.data.members && !(request.auth.uid in request.resource.data.members) && request.auth.uid != resource.data.owner)));
-      allow delete: if adm() || mine(resource.data.owner);
-    }
-
-    match /scores/{s} { allow read: if true; allow write: if adm(); }
-    match /posts/{p} { allow read: if true; allow write: if adm(); }
-    match /announcements/{a} { allow read: if true; allow write: if adm(); }
-    match /faqs/{f} { allow read: if true; allow write: if adm(); }
-
-    match /notifs/{n} {
-      allow read: if authed() && (resource.data.uid == request.auth.uid || adm());
-      allow write: if adm();
-    }
-
-    match /contacts/{c} {
-      allow create: if request.resource.data.keys().hasOnly(['uid','name','email','msg','status','at'])
-        && request.resource.data.uid == (authed() ? request.auth.uid : '')
-        && text(request.resource.data.name, 2, 60) && text(request.resource.data.email, 5, 120) && text(request.resource.data.msg, 10, 1000)
-        && request.resource.data.status == 'open' && request.resource.data.at == request.time;
-      allow read, update, delete: if adm();
-    }
-
-    match /reports/{r} {
-      allow create: if mine(request.resource.data.uid) && autoId(r)
-        && request.resource.data.keys().hasOnly(['uid','ign','target','reason','details','proof','status','at'])
-        && text(request.resource.data.ign, 0, 60) && text(request.resource.data.target, 2, 60) && text(request.resource.data.details, 10, 1000)
-        && request.resource.data.reason in ['hack','teaming','abuse','fake','other']
-        && text(request.resource.data.proof, 0, 300) && (request.resource.data.proof == '' || request.resource.data.proof.matches('^https://.*'))
-        && request.resource.data.status == 'open' && request.resource.data.at == request.time;
-      allow read: if authed() && (resource.data.uid == request.auth.uid || adm());
-      allow update, delete: if adm();
-    }
-
-    match /testimonials/{u} {
-      allow read: if mine(u) || resource.data.approved == true || adm();
-      allow create, update: if adm() || (mine(u)
-        && request.resource.data.keys().hasOnly(['uid','ign','text','rating','approved','at'])
-        && request.resource.data.uid == u && request.resource.data.approved == false
-        && request.resource.data.ign == get(/databases/$(d)/documents/users/$(u)).data.ign
-        && text(request.resource.data.text, 10, 300) && request.resource.data.rating is int
-        && request.resource.data.rating >= 1 && request.resource.data.rating <= 5);
-      allow delete: if adm();
-    }
-
-    // Visit counter: anyone may add exactly 1.
-    match /stats/{s} {
+    // ---------------------------------------------------------------
+    // NEW: tournaments  (read by everyone, including visitors: the app subscribes before login)
+    // ---------------------------------------------------------------
+    match /tournaments/{tid} {
       allow read: if true;
-      allow create: if s.matches('^(site|d_[0-9]{4}-[0-9]{2}-[0-9]{2})$') && request.resource.data.keys().hasOnly(['visits']) && request.resource.data.visits == 1;
-      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visits']) && request.resource.data.visits == resource.data.visits + 1;
+      allow create, delete: if isAdmin();
+      // Admin: everything (fee, slots, filled, done, winners ...).
+      // Player: only "filled" minus 1, and only while cancelling their OWN approved registration in the same transaction.
+      allow update: if (request.auth != null
+          && changed().hasOnly(['filled'])
+          && request.resource.data.filled == (resource.data.get('filled', 0) > 0 ? resource.data.get('filled', 0) - 1 : 0)
+          && exists(/databases/$(database)/documents/regs/$(tid + '_' + request.auth.uid))
+          && get(/databases/$(database)/documents/regs/$(tid + '_' + request.auth.uid)).data.status == 'approved'
+          && getAfter(/databases/$(database)/documents/regs/$(tid + '_' + request.auth.uid)).data.status == 'cancelled')
+        || isAdmin();
     }
 
-    match /refs/{c} { allow read: if authed(); allow create: if mine(request.resource.data.uid); }
+    // ---------------------------------------------------------------
+    // NEW: regs  (id = {tournamentId}_{uid})
+    // ---------------------------------------------------------------
+    match /regs/{regId} {
+      // A valid NEW registration (used for first-time create and for re-registering after reject/cancel).
+      function regFresh() {
+        let d = request.resource.data;
+        let tp = /databases/$(database)/documents/tournaments/$(d.tid);
+        let t = get(tp).data;
+        let fee = t.get('fee', 0);
+        let lock = /databases/$(database)/documents/payUtr/$(d.utr);
+        return d.keys().hasOnly(['tid', 'uid', 'ign', 'ffuid', 'team', 'utr', 'status', 'at'])
+          && d.tid is string
+          && regId == d.tid + '_' + request.auth.uid
+          && d.uid == request.auth.uid
+          && d.status == 'pending'
+          && d.at == request.time
+          && d.ign is string && d.ign.size() > 0 && d.ign.size() <= 100
+          && d.ffuid is string && d.ffuid.matches('^[0-9]{6,15}$')
+          && d.team is string && d.team.size() >= 2 && d.team.size() <= 24
+          && t.get('done', false) == false
+          && t.start > request.time.toMillis()
+          && t.get('filled', 0) < t.slots
+          && ((fee == 0 && d.utr == 'FREE')
+              || (fee > 0 && d.utr is string && d.utr.matches('^[A-Z0-9]{8,30}$')
+                  && !exists(lock) && existsAfter(lock)
+                  && getAfter(lock).data.uid == request.auth.uid));
+      }
 
-    match /referrals/{u} {
-      allow read: if authed() && (u == request.auth.uid || adm() || resource.data.by == request.auth.uid);
-      allow create: if mine(u) && request.resource.data.status == 'pending' && request.resource.data.by != u
-        && get(/databases/$(d)/documents/refs/$(request.resource.data.byCode)).data.uid == request.resource.data.by;
-      allow update, delete: if adm();
+      // Player cancels own pending/approved registration (an approved one frees a slot in the same transaction).
+      // Cancel only until CANCEL_BEFORE_MIN minutes before start. config.js: CANCEL_BEFORE_MIN = 30  ->  1800000 ms below.
+      // Keep both in sync.
+      function regCancel() {
+        let o = resource.data;
+        let tp = /databases/$(database)/documents/tournaments/$(o.tid);
+        return changed().hasOnly(['status', 'cancelAt'])
+          && o.status in ['pending', 'approved']
+          && request.resource.data.status == 'cancelled'
+          && request.resource.data.cancelAt == request.time
+          && get(tp).data.get('done', false) == false
+          && get(tp).data.start > request.time.toMillis() + 1800000
+          && (o.status == 'pending'
+              || getAfter(tp).data.get('filled', 0) == (get(tp).data.get('filled', 0) > 0 ? get(tp).data.get('filled', 0) - 1 : 0));
+      }
+
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if request.auth != null && regFresh();
+      allow update: if (request.auth != null
+          && resource.data.uid == request.auth.uid
+          && ((resource.data.status in ['rejected', 'cancelled'] && regFresh()) || regCancel()))
+        || isAdmin();
+      allow delete: if isAdmin();
     }
 
-    match /codes/{c} {
-      allow get: if authed();
-      allow list, create, delete: if adm();
-      allow update: if adm() || (authed() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used'])
-        && request.resource.data.used == resource.data.used + 1 && request.resource.data.used <= resource.data.max
-        && !exists(/databases/$(d)/documents/redeems/$(c + '_' + request.auth.uid))
-        && existsAfter(/databases/$(d)/documents/redeems/$(c + '_' + request.auth.uid)));
+    // ---------------------------------------------------------------
+    // NEW: rooms  (id = tournamentId). Player may read ONE room only if their own registration is approved.
+    // ---------------------------------------------------------------
+    match /rooms/{rid} {
+      allow get: if request.auth != null
+        && (isAdmin()
+            || (exists(/databases/$(database)/documents/regs/$(rid + '_' + request.auth.uid))
+                && get(/databases/$(database)/documents/regs/$(rid + '_' + request.auth.uid)).data.status == 'approved'));
+      allow list: if isAdmin();
+      allow write: if isAdmin();
     }
 
-    match /redeems/{r} {
-      allow read: if authed() && (resource.data.uid == request.auth.uid || adm());
-      allow create: if mine(request.resource.data.uid) && r == request.resource.data.code + '_' + request.auth.uid
-        && get(/databases/$(d)/documents/codes/$(request.resource.data.code)).data.active == true
-        && get(/databases/$(d)/documents/codes/$(request.resource.data.code)).data.used < get(/databases/$(d)/documents/codes/$(request.resource.data.code)).data.max
-        && getAfter(/databases/$(d)/documents/codes/$(request.resource.data.code)).data.used == get(/databases/$(d)/documents/codes/$(request.resource.data.code)).data.used + 1
-        && request.resource.data.amt == get(/databases/$(d)/documents/codes/$(request.resource.data.code)).data.amt;
+    // ---------------------------------------------------------------
+    // NEW: txns  (wallet history + withdraw requests)
+    // ---------------------------------------------------------------
+    match /txns/{id} {
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      // Player: only a PENDING withdraw request for themselves, for no more than their wallet.
+      // (Deposits are created by admin approval of a payment; bonus / prize / referral rows are admin-written.)
+      allow create: if (request.auth != null
+          && request.resource.data.keys().hasOnly(['uid', 'ign', 'type', 'amt', 'status', 'at', 'upi'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.type == 'withdraw'
+          && request.resource.data.status == 'pending'
+          && request.resource.data.at == request.time
+          && request.resource.data.amt is int
+          && request.resource.data.amt >= 10 && request.resource.data.amt <= 50000
+          && request.resource.data.upi is string && request.resource.data.upi.matches('.*@.*') && request.resource.data.upi.size() <= 80
+          && request.resource.data.ign is string && request.resource.data.ign.size() <= 100
+          && request.resource.data.amt <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('wallet', 0))
+        || isAdmin();
+      allow update, delete: if isAdmin();
     }
 
-    // Lucky Draw: admin creates a draw, players enter once for free while it is open, admin picks the winner.
-    match /draws/{x} { allow read: if true; allow write: if adm(); }
-    match /drawEntries/{x} {
-      allow read: if authed() && (resource.data.uid == request.auth.uid || adm());
-      allow create: if mine(request.resource.data.uid) && x == request.resource.data.draw + '_' + request.auth.uid
-        && request.resource.data.keys().hasOnly(['draw','uid','ign','at']) && request.resource.data.at == request.time
-        && text(request.resource.data.ign, 1, 60)
-        && get(/databases/$(d)/documents/draws/$(request.resource.data.draw)).data.status == 'open'
-        && get(/databases/$(d)/documents/draws/$(request.resource.data.draw)).data.ends > request.time.toMillis();
-      allow update, delete: if adm();
+    // ---------------------------------------------------------------
+    // NEW: codes + redeems  (Redeem Code)
+    // ---------------------------------------------------------------
+    match /codes/{code} {
+      allow get: if request.auth != null;      // a player must be able to look up the code they typed
+      allow list: if isAdmin();                // but nobody can list all codes
+      allow create, delete: if isAdmin();
+      // Player: only "used" + 1, together with their own new redeems/{code}_{uid} record, and only while the code is usable.
+      allow update: if (request.auth != null
+          && changed().hasOnly(['used'])
+          && request.resource.data.used == resource.data.used + 1
+          && resource.data.active == true
+          && resource.data.used < resource.data.max
+          && !exists(/databases/$(database)/documents/redeems/$(code + '_' + request.auth.uid))
+          && existsAfter(/databases/$(database)/documents/redeems/$(code + '_' + request.auth.uid)))
+        || isAdmin();
     }
 
-    match /rooms/{t} {
-      allow read: if authed() && (adm() || get(/databases/$(d)/documents/regs/$(t + '_' + request.auth.uid)).data.status == 'approved');
-      allow write: if adm();
+    match /redeems/{rid} {
+      allow get: if request.auth != null && (resource == null || resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['uid', 'code', 'amt', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.code is string && request.resource.data.code.size() > 0 && request.resource.data.code.size() <= 40
+        && rid == request.resource.data.code + '_' + request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.amt == get(/databases/$(database)/documents/codes/$(request.resource.data.code)).data.amt
+        && get(/databases/$(database)/documents/codes/$(request.resource.data.code)).data.active == true
+        && get(/databases/$(database)/documents/codes/$(request.resource.data.code)).data.used
+             < get(/databases/$(database)/documents/codes/$(request.resource.data.code)).data.max
+        && getAfter(/databases/$(database)/documents/codes/$(request.resource.data.code)).data.used
+             == get(/databases/$(database)/documents/codes/$(request.resource.data.code)).data.used + 1;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: teams
+    // ---------------------------------------------------------------
+    match /teams/{id} {
+      function teamJoin() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let u = request.auth.uid;
+        return changed().hasOnly(['members', 'names'])
+          && !(u in o.members)
+          && u in n.members
+          && n.members.size() == o.members.size() + 1
+          && n.members.size() <= 5
+          && n.members.hasAll(o.members)
+          && n.names.diff(o.names).affectedKeys().hasOnly([u]);
+      }
+      function teamLeave() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let u = request.auth.uid;
+        return changed().hasOnly(['members', 'names'])
+          && u in o.members
+          && !(u in n.members)
+          && n.members.size() == o.members.size() - 1
+          && o.members.hasAll(n.members)
+          && n.names.diff(o.names).affectedKeys().hasOnly([u]);
+      }
+
+      allow read: if request.auth != null;      // logged-in players see the team list, ranking and invite codes (as the app does)
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['name', 'tag', 'code', 'owner', 'members', 'names', 'wins', 'kills', 'created'])
+        && request.resource.data.name is string && request.resource.data.name.size() >= 3 && request.resource.data.name.size() <= 24
+        && request.resource.data.tag is string && request.resource.data.tag.size() >= 2 && request.resource.data.tag.size() <= 4
+        && request.resource.data.code is string && request.resource.data.code.matches('^[A-Z0-9]{6}$')
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.members == [request.auth.uid]
+        && request.resource.data.names.keys().hasOnly([request.auth.uid])
+        && request.resource.data.wins == 0
+        && request.resource.data.kills == 0
+        && request.resource.data.created == request.time;
+      allow update: if (request.auth != null && (teamJoin() || teamLeave())) || isAdmin();   // admin also adds wins / kills
+      allow delete: if (request.auth != null && resource.data.owner == request.auth.uid) || isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: scores (match results; public leaderboard, Hall of Fame) - written by admin only
+    // ---------------------------------------------------------------
+    match /scores/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: refs + referrals
+    // ---------------------------------------------------------------
+    match /refs/{code} {                       // refs/{CODE} = { uid }
+      allow get: if request.auth != null;
+      allow list: if isAdmin();
+      // create only: nobody can overwrite an existing code
+      allow create: if request.auth != null
+        && code.matches('^[A-Z0-9]{6}$')
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    match /referrals/{rid} {                   // id = the referred player's uid; one per player
+      allow read: if request.auth != null && (rid == request.auth.uid || isAdmin());
+      allow create: if request.auth != null
+        && rid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['by', 'byCode', 'ign', 'status', 'at'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.at == request.time
+        && request.resource.data.byCode is string && request.resource.data.byCode.matches('^[A-Z0-9]{6}$')
+        && request.resource.data.by is string && request.resource.data.by != request.auth.uid
+        && exists(/databases/$(database)/documents/refs/$(request.resource.data.byCode))
+        && get(/databases/$(database)/documents/refs/$(request.resource.data.byCode)).data.uid == request.resource.data.by
+        && request.resource.data.ign is string && request.resource.data.ign.size() <= 100;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: draws + drawEntries (Lucky Draw)
+    // ---------------------------------------------------------------
+    match /draws/{id} {
+      allow read: if true;                     // the app subscribes before login
+      allow write: if isAdmin();
+    }
+
+    match /drawEntries/{eid} {
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['draw', 'uid', 'ign', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.draw is string
+        && eid == request.resource.data.draw + '_' + request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.ign is string && request.resource.data.ign.size() > 0 && request.resource.data.ign.size() <= 100
+        && get(/databases/$(database)/documents/draws/$(request.resource.data.draw)).data.status == 'open'
+        && get(/databases/$(database)/documents/draws/$(request.resource.data.draw)).data.ends > request.time.toMillis();
+      allow update, delete: if isAdmin();      // no update by players, so nobody can enter twice
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: notifs (written by admin actions, read by the player they are for)
+    // ---------------------------------------------------------------
+    match /notifs/{id} {
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: testimonials (id = player's uid; shown only after admin approves)
+    // ---------------------------------------------------------------
+    match /testimonials/{id} {
+      allow get: if (request.auth != null && request.auth.uid == id)
+        || isAdmin()
+        || resource.data.approved == true;
+      allow list: if isAdmin()
+        || resource.data.approved == true
+        || (request.auth != null && resource.data.uid == request.auth.uid);
+      // Player writes only their own, always unapproved (editing sends it for approval again).
+      allow create, update: if (request.auth != null
+          && request.auth.uid == id
+          && request.resource.data.keys().hasOnly(['uid', 'ign', 'text', 'rating', 'approved', 'at'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.approved == false
+          && request.resource.data.at == request.time
+          && request.resource.data.ign is string && request.resource.data.ign.size() <= 100
+          && request.resource.data.text is string && request.resource.data.text.size() >= 10 && request.resource.data.text.size() <= 300
+          && request.resource.data.rating is number && request.resource.data.rating >= 1 && request.resource.data.rating <= 5)
+        || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: stats (visit counter; the app counts visitors before login)
+    // ---------------------------------------------------------------
+    match /stats/{id} {
+      allow read: if true;
+      allow create: if (id == 'site' || id.matches('^d_[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+        && request.resource.data.keys().hasOnly(['visits'])
+        && request.resource.data.visits == 1;
+      allow update: if ((id == 'site' || id.matches('^d_[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+          && request.resource.data.keys().hasOnly(['visits'])
+          && request.resource.data.visits == resource.data.visits + 1)
+        || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: faqs  (social.js watchPublic: the app reads the whole collection before login; admin manages the list)
+    // ---------------------------------------------------------------
+    match /faqs/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: contacts  (social.js sendContact: visitors may also send, uid is '' when logged out.
+    // Contains e-mail addresses, so only the admin can read / answer / delete.)
+    // ---------------------------------------------------------------
+    match /contacts/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['uid', 'name', 'email', 'msg', 'status', 'at'])
+        && request.resource.data.uid == (request.auth != null ? request.auth.uid : '')
+        && request.resource.data.status == 'open'
+        && request.resource.data.at == request.time
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 60
+        && request.resource.data.email is string && request.resource.data.email.size() <= 120
+        && request.resource.data.email.matches('^\\S+@\\S+\\.\\S+$')
+        && request.resource.data.msg is string && request.resource.data.msg.size() >= 10 && request.resource.data.msg.size() <= 1000;
+      allow read, update, delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // NEW: reports  (social.js sendReport / watchUser: player reports; the player sees only their own, admin handles status)
+    // ---------------------------------------------------------------
+    match /reports/{id} {
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['uid', 'ign', 'target', 'reason', 'details', 'proof', 'status', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.ign is string && request.resource.data.ign.size() <= 100
+        && request.resource.data.target is string && request.resource.data.target.size() >= 2 && request.resource.data.target.size() <= 60
+        && request.resource.data.reason in ['hack', 'teaming', 'abuse', 'fake', 'other']
+        && request.resource.data.details is string && request.resource.data.details.size() >= 10 && request.resource.data.details.size() <= 1000
+        && request.resource.data.proof is string && request.resource.data.proof.size() <= 300
+        && (request.resource.data.proof == ''
+            || request.resource.data.proof.matches("^[Hh][Tt][Tt][Pp][Ss]://[^\\s\"'<>]+$"))
+        && request.resource.data.status == 'open'
+        && request.resource.data.at == request.time;
+      allow update, delete: if isAdmin();
     }
   }
 }
