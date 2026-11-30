@@ -1,4 +1,4 @@
-// Firestore rules tests for Infinity Esports (177 tests: original 141 + 12 [NEW] avatar/cancel/scores + 24 [NEW] faqs/contacts/reports/reminders from social.js).
+// Firestore rules tests for Infinity Esports (updated for the TranzUPI payment system: deposits / withdrawals / ledger / server-only collections).
 // STATUS: NOT RUN by the author - the environment it was edited in had no Firebase emulator and no network. Run it yourself before publishing.
 // Run (needs Java + firebase-tools):   firebase emulators:exec --only firestore "node rules.test.mjs"
 // Put this file next to firestore.rules. Any FAIL line means a rule must be fixed before publishing.
@@ -43,6 +43,13 @@ await env.withSecurityRulesDisabled(async c => {
   await S('testimonials/u1', { uid: 'u1', ign: 'P', text: 'Pending review text', rating: 4, approved: false, at: new Date() });
   await S('scores/s1', { uid: 'u2', kills: 3, win: true, at: now });
   await S('stats/site', { visits: 5 });
+  await S('deposits/d1', { orderId: 'd1', uid: 'u1', amount: 100, status: 'pending', at: new Date() });
+  await S('withdrawals/w1', { uid: 'u1', amount: 50, method: 'upi', upi: 'a@bank', status: 'pending', at: new Date() });
+  await S('depositSecrets/d1', { uid: 'u1', verifyKey: 'secret' });
+  await S('depositUtr/UTR1', { orderId: 'd1' });
+  await S('webhookEvents/e1', { orderId: 'd1', processed: true });
+  await S('payments/old1', { uid: 'u1', kind: 'deposit', amt: 10, status: 'approved', utr: 'OLDUTR12345' });
+  await S('payUtr/OLDUTR12345', { uid: 'u1' });
   // [NEW] social.js seeds
   await S('faqs/f1', { q: 'How do I join?', a: 'Open a tournament.', q_hi: 'कैसे जुड़ें?', a_hi: 'टूर्नामेंट खोलें।', at: now });
   await S('contacts/c1', { uid: '', name: 'Visitor', email: 'visitor@mail.com', msg: 'Hello there, need some help', status: 'open', at: new Date() });
@@ -133,13 +140,9 @@ await T('join as someone else denied', no(reg(u1, 'u2', 'tFree')));
 await T('join with status approved denied', no(reg(u2, 'u2', 'tFree', { status: 'approved' })));
 await T('join full tournament denied', no(reg(u1, 'u1', 'tFull')));
 await T('join started tournament: re-register after reject denied', no(reg(u1, 'u1', 'tPast')));
-await T('join paid tournament without payment lock denied', no(reg(u1, 'u1', 'tPaid', { utr: 'UTR12345678' })));
-await T('join paid tournament with FREE denied', no(reg(u1, 'u1', 'tPaid', { utr: 'FREE' })));
-await T('join paid with payment lock in same batch ok', (async () => { const b = writeBatch(u1);
-  b.set(D(u1, 'payUtr/UTR12345678'), { uid: 'u1', at: ts() });
-  b.set(D(u1, 'payments/pp1'), { uid: 'u1', ign: 'P', kind: 'registration', tid: 'tPaid', title: 'Paid', regId: 'tPaid_u1', amt: 20, method: 'gpay', utr: 'UTR12345678', shotUrl: 'https://res.cloudinary.com/h7qgwwgc/image/upload/x.jpg', status: 'pending', at: ts() });
-  b.set(D(u1, 'regs/tPaid_u1'), { tid: 'tPaid', uid: 'u1', ign: 'P', ffuid: '123456789', team: 'Alpha', utr: 'UTR12345678', status: 'pending', at: ts() });
-  await ok(b.commit()); })());
+await T('paid tournament: browser registration with a UTR denied (the Cloud Function takes the fee)', no(reg(u1, 'u1', 'tPaid', { utr: 'UTR12345678' })));
+await T('paid tournament: browser registration with FREE denied', no(reg(u1, 'u1', 'tPaid', { utr: 'FREE' })));
+await T('paid tournament: browser registration with WALLET denied', no(reg(u1, 'u1', 'tPaid', { utr: 'WALLET' })));
 await T('player reads own regs, not others', ok(getDocs(query(collection(u1, 'regs'), where('uid', '==', 'u1')))).then(() => no(getDoc(D(u1, 'regs/tPaid_u2')))));
 await T('player cannot approve own reg', no(updateDoc(D(u1, 'regs/tFree_u1'), { status: 'approved' })));
 await T('admin approves reg + filled', ok(updateDoc(D(adm, 'regs/tFree_u1'), { status: 'approved', fee: 0 })));
@@ -158,18 +161,14 @@ await T('room: admin read + list', ok(getDoc(D(adm, 'rooms/tPaid'))).then(() => 
 await T('room: player list denied, write denied', no(getDocs(collection(u1, 'rooms'))).then(() => no(setDoc(D(u1, 'rooms/tFree'), { rid: '1', pw: '1' }))));
 
 console.log('--- txns (wallet history / withdraw) ---');
-const wd = (db, uid, o = {}) => addDoc(collection(db, 'txns'), { uid, ign: 'P', type: 'withdraw', amt: 50, status: 'pending', at: ts(), upi: 'me@bank', ...o });
-await T('withdraw request ok', ok(wd(u1, 'u1')));
-await T('withdraw more than wallet denied', no(wd(u1, 'u1', { amt: 50000 })));
-await T('withdraw below ₹10 denied', no(wd(u1, 'u1', { amt: 5 })));
-await T('withdraw status approved denied', no(wd(u1, 'u1', { status: 'approved' })));
-await T('player-made deposit/bonus txn denied', no(wd(u1, 'u1', { type: 'deposit' })).then(() => no(wd(u1, 'u1', { type: 'bonus' }))));
-await T('withdraw for someone else denied', no(wd(u1, 'u2')));
-await T('withdraw bad UPI denied', no(wd(u1, 'u1', { upi: 'noatsign' })));
+await T('player cannot create a withdraw txn', no(addDoc(collection(u1, 'txns'), { uid: 'u1', ign: 'P', type: 'withdraw', amt: 50, status: 'pending', at: ts(), upi: 'me@bank' })));
+await T('player cannot create a deposit txn', no(addDoc(collection(u1, 'txns'), { uid: 'u1', type: 'deposit', amt: 5000, status: 'approved', at: ts() })));
+await T('visitor cannot create a txn', no(addDoc(collection(anon, 'txns'), { uid: 'u1', type: 'bonus', amt: 5, status: 'approved', at: ts() })));
 await T('own txns query ok', ok(getDocs(query(collection(u1, 'txns'), where('uid', '==', 'u1')))));
 await T('all txns denied for player, ok for admin', no(getDocs(collection(u1, 'txns'))).then(() => ok(getDocs(collection(adm, 'txns')))));
 await T('player cannot approve txn', no(updateDoc(D(u1, 'txns/x1'), { status: 'approved' })));
 await T('admin writes txn', ok(addDoc(collection(adm, 'txns'), { uid: 'u1', type: 'prize', amt: 10, status: 'approved', at: ts() })));
+await T('ledger rows cannot be edited or deleted, not even by admin', no(updateDoc(D(adm, 'txns/x1'), { amt: 99999 })).then(() => no(deleteDoc(D(adm, 'txns/x1')))));
 
 console.log('--- teams ---');
 const mk = (o = {}) => ({ name: 'My Team', tag: 'MYT', code: 'QWE123', owner: 'u1', members: ['u1'], names: { u1: 'P' }, wins: 0, kills: 0, created: ts(), ...o });
@@ -244,17 +243,17 @@ await T('visitor set visits=0 denied', no(setDoc(D(anon, 'stats/site'), { visits
 await T('visitor writes other stats doc denied', no(setDoc(D(anon, 'stats/other'), { visits: increment(1) }, { merge: true })));
 await T('visitor adds extra field denied', no(setDoc(D(anon, 'stats/site'), { visits: increment(1), x: 1 }, { merge: true })));
 
-console.log('--- payments (from the payment system) ---');
-const pay = (db, uid, o = {}) => { const b = writeBatch(db), utr = o.utr || 'ABC12345678'; b.set(D(db, `payUtr/${utr}`), { uid, at: ts() });
-  b.set(doc(collection(db, 'payments')), { uid, ign: 'P', kind: 'deposit', amt: 100, method: 'gpay', utr, shotUrl: 'https://res.cloudinary.com/h7qgwwgc/image/upload/x.jpg', status: 'pending', at: ts(), ...(o.extra || {}) }); return b.commit(); };
-await T('deposit payment ok', ok(pay(u2, 'u2')));
-await T('same transaction id again denied', no(pay(u1, 'u1')));
-await T('payment as someone else denied', no(pay(u1, 'u2', { utr: 'ZZZ12345678' })));
-await T('payment already approved denied', no(pay(u1, 'u1', { utr: 'QQQ12345678', extra: { status: 'approved' } })));
-await T('deposit with tid denied', no(pay(u1, 'u1', { utr: 'RRR12345678', extra: { tid: 'tFree' } })));
-await T('registration payment wrong fee denied', no(pay(u1, 'u1', { utr: 'SSS12345678', extra: { kind: 'registration', tid: 'tPaid', title: 'T', regId: 'tPaid_u1', amt: 5 } })));
-await T('registration payment right fee ok', ok(pay(u1, 'u1', { utr: 'TTT12345678', extra: { kind: 'registration', tid: 'tPaid', title: 'T', regId: 'tPaid_u1', amt: 20 } })));
-
+console.log('--- TranzUPI payments: deposits / withdrawals / server-only data ---');
+await T('deposit: owner reads own, query by uid ok', ok(getDoc(D(u1, 'deposits/d1'))).then(() => ok(getDocs(query(collection(u1, 'deposits'), where('uid', '==', 'u1'))))));
+await T('deposit: other player and visitor denied, admin ok', no(getDoc(D(u2, 'deposits/d1'))).then(() => no(getDoc(D(anon, 'deposits/d1')))).then(() => ok(getDocs(collection(adm, 'deposits')))));
+await T('deposit: nobody can create / update / delete from a browser (even admin)', no(setDoc(D(u1, 'deposits/x'), { uid: 'u1', amount: 100, status: 'success' })).then(() => no(updateDoc(D(u1, 'deposits/d1'), { status: 'success' }))).then(() => no(updateDoc(D(adm, 'deposits/d1'), { status: 'success' }))).then(() => no(deleteDoc(D(adm, 'deposits/d1')))));
+await T('withdrawal: owner reads own, other denied, admin ok', ok(getDoc(D(u1, 'withdrawals/w1'))).then(() => no(getDoc(D(u2, 'withdrawals/w1')))).then(() => ok(getDocs(collection(adm, 'withdrawals')))));
+await T('withdrawal: no browser create / approve / delete (even admin)', no(setDoc(D(u1, 'withdrawals/x'), { uid: 'u1', amount: 50, status: 'pending' })).then(() => no(updateDoc(D(u1, 'withdrawals/w1'), { status: 'paid' }))).then(() => no(updateDoc(D(adm, 'withdrawals/w1'), { status: 'paid' }))).then(() => no(deleteDoc(D(adm, 'withdrawals/w1')))));
+await T('depositSecrets / depositUtr: nobody can read or write', no(getDoc(D(u1, 'depositSecrets/d1'))).then(() => no(getDoc(D(adm, 'depositSecrets/d1')))).then(() => no(getDoc(D(adm, 'depositUtr/UTR1')))).then(() => no(setDoc(D(adm, 'depositUtr/Z'), { orderId: 'z' }))));
+await T('webhookEvents: admin read only', ok(getDoc(D(adm, 'webhookEvents/e1'))).then(() => no(getDoc(D(u1, 'webhookEvents/e1')))).then(() => no(setDoc(D(adm, 'webhookEvents/e2'), { a: 1 }))));
+await T('wallet cannot be raised by the player (+1000) or set directly', no(updateDoc(D(u1, 'users/u1'), { wallet: increment(1000) })).then(() => no(updateDoc(D(u1, 'users/u1'), { wallet: 99999 }))));
+await T('old payments / payUtr: owner+admin read, NO writes or deletes (records stay safe)', ok(getDoc(D(u1, 'payments/old1'))).then(() => no(getDoc(D(u2, 'payments/old1')))).then(() => ok(getDoc(D(adm, 'payUtr/OLDUTR12345')))).then(() => no(deleteDoc(D(adm, 'payments/old1')))).then(() => no(updateDoc(D(adm, 'payments/old1'), { status: 'rejected' }))).then(() => no(setDoc(D(u1, 'payUtr/NEWUTR12345'), { uid: 'u1', at: ts() }))));
+await T('old payment records cannot be created any more', no(setDoc(D(u1, 'payments/new1'), { uid: 'u1', ign: 'P', kind: 'deposit', amt: 100, method: 'gpay', utr: 'ABC12345678', status: 'pending', at: ts() })));
 
 console.log('--- [NEW] social.js: reminders, faqs, contacts, reports ---');
 await T('[NEW] reminders arrayRemove ok (social.js remind toggle)', ok(updateDoc(D(u1, 'users/u1'), { reminders: arrayRemove('t1') })));

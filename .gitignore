@@ -1,0 +1,10 @@
+node_modules/
+functions/node_modules/
+functions/.secret.local
+functions/.runtimeconfig.json
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+*.log
+.env.local
+.DS_Store

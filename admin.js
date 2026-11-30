@@ -3,7 +3,7 @@ import { signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/fir
 import { doc, getDoc, getDocFromServer, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, getCountFromServer, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { C, L, e, actions, put, toast, online, when, secs, safeUrl, links } from './core.js';
 import { S, reasonText } from './social.js';
-import * as pay from './payments.js';
+import * as pm from './paymanager.js';
 
 const A = { contacts: [], reports: [], testi: [], ann: [], data: null, busy: false, error: '' };
 export function watchAdmin(isAdmin, unsubs) {
@@ -22,7 +22,9 @@ const tstat = t => (t.done ? 'Completed' : t.start > Date.now() ? 'Upcoming' : '
 const sum = (list, f) => list.reduce((n, x) => n + (Number(f(x)) || 0), 0);
 export function money(regs, tours, txns, redeems) {
   const fees = sum(regs.filter(r => r.status === 'approved'), r => r.fee ?? tours.find(t => t.id === r.tid)?.fee);
-  const of = type => sum(txns.filter(x => x.type === type), x => x.amt);
+  // A new-system withdrawal counts once it is PAID; an old-system one (no v) counted when approved.
+  const done = x => x.type !== 'withdraw' || x.status === 'paid' || (x.status === 'approved' && !x.v);
+  const of = type => sum(txns.filter(x => x.type === type && done(x)), x => x.amt);
   const prizes = of('prize'), bonuses = of('bonus'), redeemed = sum(redeems, x => x.amt);
   return { fees, prizes, bonuses, redeemed, deposits: of('deposit'), withdrawals: of('withdraw'), net: fees - prizes - bonuses - redeemed };
 }
@@ -34,7 +36,7 @@ async function loadAnalytics() {
     const days = [6, 5, 4, 3, 2, 1, 0].map(dayId);
     const [users, teams, scores, regs, txns, redeems, site, ...daily] = await Promise.all([
       count('users'), count('teams'), count('scores'), getDocs(collection(C.db, 'regs')),
-      getDocs(query(collection(C.db, 'txns'), where('status', '==', 'approved'))), getDocs(collection(C.db, 'redeems')),
+      getDocs(query(collection(C.db, 'txns'), where('status', 'in', ['approved', 'paid']))), getDocs(collection(C.db, 'redeems')),
       getDoc(doc(C.db, 'stats', 'site')), ...days.map(d => getDoc(doc(C.db, 'stats', d.id)))]);
     const data = q => q.docs.map(d => d.data()), regList = data(regs);
     const tours = C.tours, counts = { Upcoming: 0, Live: 0, Completed: 0 };
@@ -211,7 +213,7 @@ function notificationManager() {
   ${E.kind === 'ann' ? annForm() : ''}
   ${A.ann.slice(0, 60).map(a => row(`<b>${e(a.title)}</b><br>${e(a.body || '')}<br>${stateTag(a)} • ${when2(a)}`, 'announcements', a.id, editBtn('announcements', a) + pubBtn('announcements', a))).join('') || `<p class="mut">${L('Nothing yet.', 'अभी कुछ नहीं।')}</p>`}</div>`;
 }
-export const adminManagers = () => pay.paymentManager() + contactManager() + notificationManager() + postManager('news') + postManager('patch') + postManager('gallery');
+export const adminManagers = () => pm.entryCard() + contactManager() + notificationManager() + postManager('news') + postManager('patch') + postManager('gallery');
 
 actions.addItem = id => { E.n++; E.kind = id === 'ann' ? 'ann' : 'post'; E.group = id === 'ann' ? '' : id; E.id = ''; C.render(); };
 actions.editItem = key => {

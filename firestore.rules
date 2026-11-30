@@ -94,7 +94,7 @@ service cloud.firestore {
     // ---------------------------------------------------------------
     // EXISTING (unchanged)
     // ---------------------------------------------------------------
-    match /settings/{doc} {      // also covers settings/payment (UPI ID, QR url, apps)
+    match /settings/{doc} {      // links, branding ... (the old settings/payment doc is no longer used by the app)
       allow read: if true;
       allow write: if isAdmin();
     }
@@ -136,54 +136,45 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------------
-    // NEW: payments
+    // PAYMENTS (TranzUPI). Money moves ONLY in Cloud Functions (Admin SDK, which bypasses these rules).
+    // The browser may read its own records; nothing below can be written from a browser.
     // ---------------------------------------------------------------
 
-    // One lock document per transaction ID; there is no update rule, so a second create is refused.
-    match /payUtr/{utr} {
-      allow create: if request.auth != null
-        && utr.matches('^[A-Z0-9]{8,30}$')
-        && request.resource.data.keys().hasOnly(['uid', 'at'])
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.at == request.time;
-      allow read, delete: if isAdmin();
+    // Deposit orders (id = order id). Created, credited and failed by Cloud Functions only.
+    match /deposits/{id} {
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      allow write: if false;
     }
 
-    // Player can only create a "pending" record for themselves. Only admin approves / rejects / deletes.
+    // Withdrawal requests. Created (balance held) and decided by Cloud Functions only.
+    match /withdrawals/{id} {
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      allow write: if false;
+    }
+
+    // Server-only bookkeeping: per-order verify_key, one lock per credited UTR, webhook event log.
+    match /depositSecrets/{id} {
+      allow read, write: if false;
+    }
+    match /depositUtr/{utr} {
+      allow read, write: if false;
+    }
+    match /webhookEvents/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // OLD payment system (QR / screenshot / UTR form): kept READ-ONLY so the old records stay safe.
+    // Nothing writes to them any more, and nobody can delete them from the app.
+    // ---------------------------------------------------------------
+    match /payUtr/{utr} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
     match /payments/{id} {
-      allow read: if request.auth != null
-        && (resource.data.uid == request.auth.uid || isAdmin());
-
-      allow create: if request.auth != null
-        && request.resource.data.keys().hasOnly(['uid', 'ign', 'kind', 'tid', 'title', 'regId', 'amt', 'method', 'utr', 'shotUrl', 'status', 'at'])
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.status == 'pending'
-        && request.resource.data.at == request.time
-        && request.resource.data.kind in ['registration', 'deposit']
-        && request.resource.data.amt is int
-        && request.resource.data.amt >= 1
-        && request.resource.data.amt <= 50000
-        && request.resource.data.method in ['gpay', 'phonepe', 'paytm', 'other']
-        && request.resource.data.utr is string
-        && request.resource.data.utr.matches('^[A-Z0-9]{8,30}$')
-        && request.resource.data.shotUrl is string
-        && request.resource.data.shotUrl.matches('^https://res\\.cloudinary\\.com/h7qgwwgc/[^ "<>]+$')
-        // the transaction-ID lock must be created in the same batch, by the same player
-        && existsAfter(/databases/$(database)/documents/payUtr/$(request.resource.data.utr))
-        && getAfter(/databases/$(database)/documents/payUtr/$(request.resource.data.utr)).data.uid == request.auth.uid
-        && (
-          // a deposit has no tournament fields
-          (request.resource.data.kind == 'deposit'
-            && !('tid' in request.resource.data)
-            && !('regId' in request.resource.data)
-            && !('title' in request.resource.data))
-          // a registration payment must match the tournament's current entry fee
-          || (request.resource.data.kind == 'registration'
-            && request.resource.data.amt == get(/databases/$(database)/documents/tournaments/$(request.resource.data.tid)).data.fee
-            && request.resource.data.regId == request.resource.data.tid + '_' + request.auth.uid)
-        );
-
-      allow update, delete: if isAdmin();
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      allow write: if false;
     }
 
     // ---------------------------------------------------------------
@@ -204,7 +195,7 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------------
-    // NEW: regs  (id = {tournamentId}_{uid})
+    // NEW: regs  (id = {tournamentId}_{uid}).  Paid registrations (utr 'WALLET') are written by Cloud Functions.
     // ---------------------------------------------------------------
     match /regs/{regId} {
       // A valid NEW registration (used for first-time create and for re-registering after reject/cancel).
@@ -213,7 +204,6 @@ service cloud.firestore {
         let tp = /databases/$(database)/documents/tournaments/$(d.tid);
         let t = get(tp).data;
         let fee = t.get('fee', 0);
-        let lock = /databases/$(database)/documents/payUtr/$(d.utr);
         return d.keys().hasOnly(['tid', 'uid', 'ign', 'ffuid', 'team', 'utr', 'status', 'at'])
           && d.tid is string
           && regId == d.tid + '_' + request.auth.uid
@@ -226,10 +216,9 @@ service cloud.firestore {
           && t.get('done', false) == false
           && t.start > request.time.toMillis()
           && t.get('filled', 0) < t.slots
-          && ((fee == 0 && d.utr == 'FREE')
-              || (fee > 0 && d.utr is string && d.utr.matches('^[A-Z0-9]{8,30}$')
-                  && !exists(lock) && existsAfter(lock)
-                  && getAfter(lock).data.uid == request.auth.uid));
+          // Free tournaments only. A paid registration (entry fee > 0) is created by the joinPaidTournament Cloud
+          // Function, which takes the fee from the wallet in the same transaction, so a browser can never create one.
+          && fee == 0 && d.utr == 'FREE';
       }
 
       // Player cancels own pending/approved registration (an approved one frees a slot in the same transaction).
@@ -270,25 +259,14 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------------
-    // NEW: txns  (wallet history + withdraw requests)
+    // txns = the wallet LEDGER (deposit, entry_fee, prize, bonus, withdraw, admin_credit, admin_debit).
+    // Rows are written by Cloud Functions; the admin app still writes referral / lucky-draw rows.
+    // A row can never be changed or deleted from the app, and a player can never create one.
     // ---------------------------------------------------------------
     match /txns/{id} {
       allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
-      // Player: only a PENDING withdraw request for themselves, for no more than their wallet.
-      // (Deposits are created by admin approval of a payment; bonus / prize / referral rows are admin-written.)
-      allow create: if (request.auth != null
-          && request.resource.data.keys().hasOnly(['uid', 'ign', 'type', 'amt', 'status', 'at', 'upi'])
-          && request.resource.data.uid == request.auth.uid
-          && request.resource.data.type == 'withdraw'
-          && request.resource.data.status == 'pending'
-          && request.resource.data.at == request.time
-          && request.resource.data.amt is int
-          && request.resource.data.amt >= 10 && request.resource.data.amt <= 50000
-          && request.resource.data.upi is string && request.resource.data.upi.matches('.*@.*') && request.resource.data.upi.size() <= 80
-          && request.resource.data.ign is string && request.resource.data.ign.size() <= 100
-          && request.resource.data.amt <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('wallet', 0))
-        || isAdmin();
-      allow update, delete: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if false;
     }
 
     // ---------------------------------------------------------------

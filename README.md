@@ -1,7 +1,7 @@
 # Infinity Esports (Round 3)
 
 ## Setup
-1. Apna Firebase config aur UPI ID `index.html` me daalo (pehle wali jagah par hi).
+1. Apna Firebase config `index.html` me daalo (pehle wali jagah par hi). Payment ke liye neeche "Payment System (TranzUPI)" aur checklist dekho. Purani UPI ID ab kahin nahi chahiye.
 2. `firestore.rules` ka poora content Firebase Console > Firestore > Rules me paste karke **Publish** karo.
    Naye rules ke bina Round 3 ke features kaam nahi karenge.
 3. Authentication me Email/Password aur Google enable karo.
@@ -17,6 +17,45 @@
 - **Phone OTP:** Firebase me Phone provider enable karo, domain authorize karo, `PHONE_OTP_ENABLED = true`.
 - **Avatar:** Cloudinary me unsigned upload preset banao (sirf images, chhoti size limit), `cloudName` aur `uploadPreset` bharo.
 
+## 💳 Payment System (TranzUPI) - NAYA
+
+Purana QR / screenshot / UTR-form payment system **poori tarah hata diya gaya hai**. Uski jagah:
+- **Add Money:** player Wallet me amount dalta hai > TranzUPI ke secure page par pay karta hai > payment SUCCESS hote hi paisa **apne-aap** wallet me judta hai.
+- **Wallet:** Available Balance, Total Deposit / Winning / Entry Fees / Withdrawal, Deposit History, Withdrawal History, Transaction History.
+- **Entry fee wallet se katti hai** (server par, ek hi transaction me). Paid tournament me ab UTR nahi dena padta.
+- **Withdrawal:** UPI ID ya Bank details se request. Amount turant **hold** ho jata hai. Admin approve karke paisa **khud** bhejta hai, phir **Mark as Paid** me UTR dalta hai. Reject hone par hold wapas wallet me aa jata hai. Koi automatic payout nahi.
+- **Admin > 💳 Payment Manager** (`#paymgr`): Deposits (All/Pending/Successful/Failed), Withdrawals (Approve/Reject/Mark as Paid), Manual Wallet Credit/Debit, Player-wise history, Order ID / UTR / UID / IGN search, Reports + CSV, Merchant features, Purane records (read-only).
+- **Koi automatic refund nahi.** Admin registration reject kare to entry fee wapas nahi hoti; Payment Manager > Wallet > Credit se (reason ke saath) wapas daalo.
+
+### Security (kya kaise bachta hai)
+- `user_token` aur webhook secret **sirf Firebase Secrets** me rehte hain. Browser / GitHub me kabhi nahi.
+- Wallet sirf Cloud Functions badalte hain. `firestore.rules` browser ko wallet, deposits, withdrawals, ledger likhne nahi dete.
+- Credit se pehle har order ko TranzUPI **Order Status API** se dobara verify kiya jata hai (webhook akela kaafi nahi). Amount match hona chahiye.
+- Ek order ya ek UTR do baar credit nahi ho sakta (transaction + UTR lock + fixed ledger id). Duplicate webhook ignore hota hai.
+
+## ✅ GitHub upload ke baad Firebase me kya karna hai (checklist)
+Abhi ZIP me sirf source hai. Neeche ke kaam baad me, ek-ek karke:
+1. **Blaze plan** on karo (Cloud Functions ko bahar TranzUPI se baat karni hoti hai, free Spark plan me nahi chalta).
+2. Computer par `npm i -g firebase-tools`, `firebase login`, repo folder me: `cp .firebaserc.example .firebaserc` (project id check karo).
+3. `cd functions && npm install && npm test` (tests pass hone chahiye), phir `cd ..`.
+4. `cp functions/.env.example functions/.env` aur usme `SITE_URL` (aapki live site, bina `/` ke) bharo. `TRANZUPI_SIGNATURE_HEADER` TranzUPI docs se **confirm** karo.
+5. Secrets set karo (value puchhega, kahin save mat karo):
+   `firebase functions:secrets:set TRANZUPI_USER_TOKEN`
+   `firebase functions:secrets:set TRANZUPI_WEBHOOK_SECRET`
+6. Deploy: `firebase deploy --only firestore:rules,firestore:indexes,functions`
+7. Deploy output me `tranzupiWebhook` ka URL aayega. Use TranzUPI dashboard me **Webhook URL** me daalo aur wahi secret (step 5) wahan signing key me daalo.
+8. `config.js` me `FUNCTIONS_REGION` (`asia-south1`) functions ke region se match hona chahiye. Site ke domain ko Firebase Auth > Authorized domains me jodo (agar pehle nahi hai).
+9. Test: pehle chhota deposit (₹10), webhook aaya ya nahi (Firebase Console > Functions > Logs), fir paid tournament join, fir withdrawal request > approve > paid. Ek admin aur ek normal account se.
+10. **Purane pending records:** Payment Manager > 🗂️ Old records me dekho. Jis player ne sach me pay kiya ho use Manual Credit (reason ke saath) se nipta do. Purane records delete mat karo (rules bhi delete nahi hone dete). Firestore me purana `settings/payment` doc ab use nahi hota; chaho to baad me khud delete kar sakte ho.
+11. Webhook signature agar TranzUPI alag tarah se banata hai to `functions/src/signature.js` badlo. Tab tak webhook 401 dega, lekin player ka "Check status" / auto-check wallet page par paisa credit kar deta hai.
+12. (Optional) Firebase App Check on karo, functions par `enforceAppCheck: true` laga sakte ho.
+
+### TranzUPI Merchant features
+Connect Merchant, Smart Routing, Connected Merchant List, Merchant Active Status, Session Status, Manage: TranzUPI ne inki **API nahi di**, isliye website se control nahi hote aur koi nakli data nahi dikhta. Dashboard se hi use karo. Structure ke liye `functions/src/merchants.js`, `merchants.js`, `docs/TRANZUPI_MERCHANT_FEATURES.md` dekho.
+
+### Naye / badle files
+`functions/` (Cloud Functions + tests), `wallet.js`, `walletlib.js`, `tranzupi-client.js`, `paymanager.js`, `merchants.js`, `firestore.indexes.json`, `firebase.json`, `.gitignore`, `.firebaserc.example`, `.github/workflows/functions-tests.yml`, `tests/`. Hata: `payments.js`, `assets/payment-logos/`. Rakha: `qr.js` (Team / tournament share QR ke liye, payment ka nahi).
+
 ## Admin kaise use kare
 - Content Manager: banner, sponsor, partner, winner/match photo, video, highlight, blog, patch notes, news (photo/video ke liye URL).
 - Admin panel: announcement, FAQ, player reports, contact messages, testimonial approval. Analytics: `#analytics`.
@@ -24,7 +63,7 @@
   Usi match ke liye "Manual result" dobara mat daalo, warna team ka score double ho jayega.
 
 ## Registration, Cancel, Room, Results
-- Registration band hoti hai tournament **start hote hi**, slots full hone par, ya dusre tournament (±1 ghanta) me registered hone par. Team name 2-24 akshar, UTR 8-30 letters/numbers; free tournament (fee 0) me UTR nahi chahiye. Ek hi UTR do approved registrations me nahi chalta.
+- Registration band hoti hai tournament **start hote hi**, slots full hone par, ya dusre tournament (±1 ghanta) me registered hone par. Team name 2-24 akshar. Paid tournament me entry fee wallet se katti hai (balance kam ho to pehle Add Money); free tournament (fee 0) me kuch nahi lagta. Cancel par fee apne-aap wapas nahi hoti.
 - Player start se **30 minute pehle tak** registration cancel kar sakta hai (`js/config.js` me `CANCEL_BEFORE_MIN`; `firestore.rules` me bhi 1800000 badlo). Approved cancel par slot khali ho jata hai. Entry fee wapas **admin manually** karta hai (UTR admin list me dikhta rahta hai).
 - Rejected/cancelled player dobara register kar sakta hai.
 - Approve ke time slots full ho to approve nahi hota (atomic check).
@@ -45,7 +84,7 @@
 
 ## Is round me kya badla
 - **Hall of Fame ab automatic hai:** jab bhi admin 📊 Score me jeet save karta hai, Hall of Fame page par "Legends (most wins)" (top 10, badge ke saath) aur "Recent winners" apne-aap badal jate hain. Admin ke manual Hall of Fame posts pehle ki tarah upar dikhte hain. "Coming soon" wala placeholder hata diya.
-- **Admin wallet requests:** pending deposit/withdraw ab alag live query se aate hain, isliye purani pending request kabhi gayab nahi hoti (pehle sirf latest 100 transactions me se dikhti thi). Neeche ke 15 latest processed requests (approved/rejected) ki history bhi dikhti hai.
+- **Payments:** purane UPI/QR/UTR system ki jagah TranzUPI wallet system (upar dekho).
 
 ## Limitations
 - Match reminder aur announcement ke alert sirf **app khula/chal raha** hone par aate hain. App band hone par push ke liye FCM + Cloud Functions chahiye.
@@ -62,5 +101,5 @@
 
 ## Testing status
 Mobile size (360px) browser me **nakli in-memory Firebase** ke saath test hua hai.
-Asli Firebase, `firestore.rules`, Phone OTP, Cloudinary upload, asli phone par install/notification abhi test **nahi** hue.
+Asli Firebase, **TranzUPI (asli API / webhook)**, Cloud Functions deploy, `firestore.rules` / `rules.test.mjs` (emulator me), Phone OTP, Cloudinary upload, asli phone par install/notification abhi test **nahi** hue.
 Live karne se pehle ek admin aur ek normal account se har action ek baar chalao.

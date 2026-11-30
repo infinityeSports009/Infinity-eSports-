@@ -53,7 +53,7 @@ import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-ap
 import{getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signInWithPopup,GoogleAuthProvider,signOut,sendPasswordResetEmail}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import{getFirestore,initializeFirestore,persistentLocalCache,persistentMultipleTabManager,doc,getDoc,setDoc,updateDoc,addDoc,deleteDoc,collection,onSnapshot,query,where,orderBy,serverTimestamp,increment,writeBatch,limit,arrayUnion,arrayRemove,deleteField,getDocs,runTransaction}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 // Round 3 modules
-import{C,put,badge,store,setLinks}from"./core.js";
+import{C,put,badge,store,setLinks,dlgMsg}from"./core.js";
 import{status,tourTools,detailPage,calendarPage,showQR}from"./tournament.js";
 import*as social from"./social.js";
 import*as content from"./content.js";
@@ -62,7 +62,9 @@ import{CANCEL_BEFORE_MIN,ROOM_AUTO_MIN}from"./config.js";
 import{points,aggregatePlayers,rankList}from"./rank.js";
 import{DAILY,DAILY_DAY7,STREAK_GRACE_MS,SPIN,SPIN_W,nextStreak,dailyReward,pickWeighted,rnd01}from"./rewards.js";
 import{startPWA,morePage,updateMeta}from"./pwa.js";
-import*as pay from"./payments.js";
+import*as wl from"./wallet.js";
+import*as pm from"./paymanager.js";
+import*as api from"./tranzupi-client.js";
 
 // ====== APNA FIREBASE CONFIG YAHAN DAALO ======
 const cfg = {
@@ -74,7 +76,6 @@ const cfg = {
   appId: "1:508451302482:web:12f96c26bf87c9269e838b",
   measurementId: "G-8JLB3LSKTC"
 };
-const UPI="himanshuuu009@naviaxis"; // entry fee yahan bhejna
 // ===============================================
 const app=initializeApp(cfg),auth=getAuth(app);
 // Offline cache (IndexedDB). Falls back to the memory cache if the browser blocks it.
@@ -82,10 +83,10 @@ let db;try{db=initializeFirestore(app,{localCache:persistentLocalCache({tabManag
 const $=s=>document.querySelector(s),A=$('#app');
 try{document.documentElement.dataset.theme=localStorage.getItem('th')||'dark'}catch(_){}
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let user=null,prof=null,tours=[],myRegs={},allRegs=[],loaded=false,unsubs=[],myTx=[],allTx=[],pendTx=[],teamList=[],tmLoaded=false,posts=[],allPosts=[],myRefd=null,allRef=[],allCodes=[],allRooms=[],roomsLoaded=false,draws=[],myEntries={},allEntries=[];
+let user=null,prof=null,tours=[],myRegs={},allRegs=[],loaded=false,unsubs=[],teamList=[],tmLoaded=false,posts=[],allPosts=[],myRefd=null,allRef=[],allCodes=[],allRooms=[],roomsLoaded=false,draws=[],myEntries={},allEntries=[];
 const isAdmin=()=>prof?.role==='admin';
 const L=(en,hi)=>lang=='hi'?hi:en;
-const STATUS={pending:'लंबित',approved:'अप्रूव्ड',rejected:'रिजेक्ट',cancelled:'रद्द',deposit:'डिपॉज़िट',withdraw:'निकासी',prize:'इनाम',bonus:'बोनस',Upcoming:'आने वाला',Live:'लाइव',Completed:'पूरा हुआ',open:'खुला',resolved:'हल हो गया',news:'न्यूज़',event:'इवेंट',all:'सभी'};
+const STATUS={pending:'लंबित',approved:'अप्रूव्ड',rejected:'रिजेक्ट',cancelled:'रद्द',deposit:'डिपॉज़िट',withdraw:'निकासी',prize:'इनाम',bonus:'बोनस',entry_fee:'एंट्री फ़ीस',admin_credit:'वॉलेट क्रेडिट',admin_debit:'वॉलेट डेबिट',success:'सफल',failed:'असफल',paid:'भुगतान हो गया',Upcoming:'आने वाला',Live:'लाइव',Completed:'पूरा हुआ',open:'खुला',resolved:'हल हो गया',news:'न्यूज़',event:'इवेंट',all:'सभी'};
 const S=v=>lang=='hi'?STATUS[v]||v:v;
 // Doc ids and codes end up inside onclick="..." strings, so drop anything unexpected.
 const safeDocs=q=>q.docs.map(d=>({id:d.id,...d.data()})).filter(x=>/^[\w-]+$/.test(x.id)&&/^[A-Za-z0-9]{0,8}$/.test(x.code&&x.members?x.code:''));
@@ -103,7 +104,7 @@ onSnapshot(query(collection(db,'posts'),orderBy('at','desc'),limit(300)),s=>{all
 onSnapshot(doc(db,'settings','links'),d=>{setLinks(d.exists()?d.data():{});render()},()=>{});
 
 onAuthStateChanged(auth,async u=>{
- unsubs.forEach(f=>f());unsubs=[];user=u;prof=null;myRegs={};allRegs=[];myTx=[];allTx=[];pendTx=[];allRooms=[];roomsLoaded=false;myEntries={};allEntries=[];teamList=[];tmLoaded=false;
+ unsubs.forEach(f=>f());unsubs=[];user=u;prof=null;myRegs={};allRegs=[];allRooms=[];roomsLoaded=false;myEntries={};allEntries=[];teamList=[];tmLoaded=false;
  social.watchUser(u?.uid,unsubs);content.watchStats(u?.uid,unsubs);
  if(u){
   const r=doc(db,'users',u.uid);
@@ -111,7 +112,6 @@ onAuthStateChanged(auth,async u=>{
    if(!s.exists()){await setDoc(r,{ign:u.displayName||u.email?.split('@')[0]||'Player',ffuid:'',role:'user',created:serverTimestamp()});s=await getDoc(r)}
    prof=s.data()}catch(x){console.warn('Profile not available yet',x)}
   unsubs.push(onSnapshot(r,d=>{if(d.exists()){prof=d.data();render()}}));
-  unsubs.push(onSnapshot(query(collection(db,'txns'),where('uid','==',u.uid)),q=>{myTx=safeDocs(q);render()}));
   unsubs.push(onSnapshot(query(collection(db,'drawEntries'),where('uid','==',u.uid)),q=>{myEntries={};q.docs.forEach(d=>myEntries[d.data().draw]=1);render()},()=>{}));
   unsubs.push(onSnapshot(query(collection(db,'teams'),limit(200)),q=>{teamList=safeDocs(q);tmLoaded=true;render()}));
   unsubs.push(onSnapshot(doc(db,'referrals',u.uid),d=>{myRefd=d.exists()?d.data():null;render()},()=>{}));
@@ -121,13 +121,11 @@ onAuthStateChanged(auth,async u=>{
    unsubs.push(onSnapshot(collection(db,'regs'),q=>{allRegs=safeDocs(q);render();autoRooms()}));
    unsubs.push(onSnapshot(query(collection(db,'drawEntries'),limit(2000)),q=>{allEntries=q.docs.map(d=>d.data());render()},()=>{}));
    unsubs.push(onSnapshot(collection(db,'rooms'),q=>{allRooms=q.docs.map(d=>({id:d.id,...d.data()}));roomsLoaded=true;autoRooms()},()=>{}));
-   unsubs.push(onSnapshot(query(collection(db,'txns'),orderBy('at','desc'),limit(100)),q=>{allTx=safeDocs(q);render()}));
-   unsubs.push(onSnapshot(query(collection(db,'txns'),where('status','==','pending')),q=>{pendTx=safeDocs(q);render()}));
    unsubs.push(onSnapshot(collection(db,'referrals'),q=>{allRef=q.docs.map(d=>({id:d.id,...d.data()}));render()}));
    unsubs.push(onSnapshot(collection(db,'codes'),q=>{allCodes=q.docs.map(d=>({id:d.id,...d.data()}));render()}));
   }
  }
- watchAdmin(!!u&&isAdmin(),unsubs);pay.watch(u?.uid,!!u&&isAdmin(),unsubs);
+ watchAdmin(!!u&&isAdmin(),unsubs);wl.watch(u?.uid,unsubs);pm.watch(u?.uid,!!u&&isAdmin(),unsubs);
  render();social.checkReminders();
 });
 
@@ -138,7 +136,7 @@ function nav(){
  $('#nav').innerHTML=`<div class="navtop"><b>♾️ INFINITY</b><a href="#notifications" aria-label="${T('notifications')}">🔔${n?`<span class="count">${n>9?'9+':n}</span>`:''}</a><a href="#" onclick="event.preventDefault();togTheme()" aria-label="theme">🌓</a><a href="#" onclick="event.preventDefault();togLang()">${lang=='en'?'हिं':'EN'}</a></div><div class="navlinks" id="navl">${l('home','Home')}${l('tournaments','Tournaments')}${l('calendar','Calendar')}${l('board','Leaderboard')}${user?l('teams','Teams')+l('wallet','Wallet')+l('rewards','Rewards')+l('profile','Profile'):l('login','Login')}${isAdmin()?l('admin','Admin'):''}${l('more','More')}</div>`;
  $('#navl').scrollLeft=x;
 }
-const PAGES={home,tournaments:tList,login,profile,wallet,teams:teamsPage,board,fame,news,rewards,admin,
+const PAGES={home,tournaments:tList,login,profile,wallet,teams:teamsPage,board,fame,news,rewards,admin,paymgr:pm.page,
  t:detailPage,calendar:calendarPage,notifications:social.notificationsPage,contact:social.contactPage,faq:social.faqPage,report:social.reportPage,
  gallery:content.galleryPage,blog:content.blogPage,patch:content.patchPage,analytics:analyticsPage,adminlogin:adminLoginPage,more:morePage};
 // Snapshot updates re-render the page, so keep what the user is typing.
@@ -198,37 +196,43 @@ const joinBlock=t=>{
  if(clash)return L('You are already registered for another tournament at about the same time.','आप लगभग इसी समय के दूसरे टूर्नामेंट में रजिस्टर हैं।');
  return''};
 window.join=id=>{
- if(!user){needLogin('t/'+id);return}
- const t=tours.find(x=>x.id==id);if(!t||!prof)return;
- const why=joinBlock(t);if(why){toast(why);return}
- const paid=+t.fee>0;
- dlg.innerHTML=`<h3>${e(t.title)}</h3>
- <input id="jt" placeholder="${L('Team name','टीम का नाम')}" value="${e(teamList.find(x=>x.id==prof.team)?.name||'')}">
- ${paid?pay.box(+t.fee):`<p class="mut">${L('Free entry. No payment needed.','फ्री एंट्री। पेमेंट की ज़रूरत नहीं।')}</p><p id="pe" class="no" role="alert"></p>`}
- <div class="row"><button id="jb">${L('Submit','जमा करें')}</button><button class="s" onclick="dlg.close()">${L('Cancel','रद्द करें')}</button></div>`;
- if(!dlg.open)dlg.showModal();
- // Re-check the live tournament: it may have filled up, started or changed its fee meanwhile.
- const live=async()=>{const ts=await getDoc(doc(db,'tournaments',id)),f=ts.data();
-  if(!ts.exists()||f.done||f.start<=Date.now())return L('Registration is closed for this tournament.','इस टूर्नामेंट की रजिस्ट्रेशन बंद हो चुकी है।');
-  if((f.filled||0)>=f.slots)return L('Slots are full.','स्लॉट भर चुके हैं।');
-  if((+f.fee||0)!==(+t.fee||0))return L('The entry fee was changed. Close this and open it again.','एंट्री फ़ीस बदल गई है। इसे बंद करके दोबारा खोलें।');
-  return''};
- const regData=(team,utr)=>({tid:id,uid:user.uid,ign:String(prof.ign).trim(),ffuid:String(prof.ffuid).trim(),team,utr,status:'pending',at:serverTimestamp()});
- $('#jb').onclick=async()=>{
-  const btn=$('#jb'),team=$('#jt').value.trim();
-  if(team.length<2||team.length>24)return pay.msg(L('Team name must be 2 to 24 characters.','टीम का नाम 2 से 24 अक्षर का हो।'));
-  if(paid){
-   const ok=await pay.submit({kind:'registration',amt:+t.fee,tid:id,title:t.title,pre:live,write:(b,utr)=>b.set(doc(db,'regs',id+'_'+user.uid),regData(team,utr))});
-   if(ok){dlg.close();toast(L('Request sent! The admin will verify your payment.','रिक्वेस्ट भेज दी! एडमिन आपका पेमेंट जाँचेगा।'))}
-   return}
-  if(!navigator.onLine)return pay.msg(L('You are offline. Connect to the internet and try again.','आप ऑफ़लाइन हैं। इंटरनेट जोड़कर दोबारा कोशिश करें।'));
-  btn.disabled=true;
-  try{
-   const err=await live();if(err)return pay.msg(err);
-   await setDoc(doc(db,'regs',id+'_'+user.uid),regData(team,'FREE'));
-   dlg.close();toast(L('Request sent! The admin will verify it.','रिक्वेस्ट भेज दी! एडमिन जाँच करेगा।'))}
-  catch(x){pay.msg(x.code=='permission-denied'?L('Registration was not accepted. It may be closed, full, or already submitted.','रजिस्ट्रेशन स्वीकार नहीं हुई। हो सकता है बंद हो, भर गई हो या पहले से जमा हो।'):'Error: '+x.message)}
-  finally{btn.disabled=false}}
+  if(!user){needLogin('t/'+id);return}
+  const t=tours.find(x=>x.id==id);if(!t||!prof)return;
+  const why=joinBlock(t);if(why){toast(why);return}
+  const paid=+t.fee>0,bal=+prof.wallet||0,enough=bal>=+t.fee;
+  dlg.innerHTML=`<h3>${e(t.title)}</h3>
+  <input id="jt" placeholder="${L('Team name','टीम का नाम')}" value="${e(teamList.find(x=>x.id==prof.team)?.name||'')}">
+  ${paid?`<div style="border:1px solid #ffffff22;border-radius:12px;padding:12px;margin:10px 0"><p>${L('Entry fee','एंट्री फ़ीस')}: <b style="color:var(--gold);font-size:20px">${fmt(t.fee)}</b></p>
+   <p class="mut">${L('Wallet balance','वॉलेट बैलेंस')}: <b>${fmt(bal)}</b> • ${L('After joining','जुड़ने के बाद')}: <b>${fmt(Math.max(0,bal-t.fee))}</b></p>
+   ${enough?`<p class="mut">${L('The entry fee is taken from your wallet when you submit. It is not refunded automatically.','एंट्री फ़ीस सबमिट करते ही वॉलेट से कट जाती है। यह अपने-आप वापस नहीं होती।')}</p>`:`<p class="no">${L('Not enough balance in your wallet. Add money first.','वॉलेट में बैलेंस कम है। पहले पैसे जोड़ें।')}</p>`}</div>`:`<p class="mut">${L('Free entry. No payment needed.','फ्री एंट्री। पेमेंट की ज़रूरत नहीं।')}</p>`}
+  <p id="pe" class="no" role="alert"></p>
+  <div class="row">${paid&&!enough?`<button onclick="dlg.close();location.hash='wallet'">${L('Add money','पैसे जोड़ें')}</button>`:`<button id="jb">${paid?L('Pay '+fmt(t.fee)+' from wallet','वॉलेट से '+fmt(t.fee)+' दें'):L('Submit','जमा करें')}</button>`}<button class="s" onclick="dlg.close()">${L('Cancel','रद्द करें')}</button></div>`;
+  if(!dlg.open)dlg.showModal();
+  // Re-check the live tournament: it may have filled up, started or changed its fee meanwhile.
+  const live=async()=>{const ts=await getDoc(doc(db,'tournaments',id)),f=ts.data();
+   if(!ts.exists()||f.done||f.start<=Date.now())return L('Registration is closed for this tournament.','इस टूर्नामेंट की रजिस्ट्रेशन बंद हो चुकी है।');
+   if((f.filled||0)>=f.slots)return L('Slots are full.','स्लॉट भर चुके हैं।');
+   if((+f.fee||0)!==(+t.fee||0))return L('The entry fee was changed. Close this and open it again.','एंट्री फ़ीस बदल गई है। इसे बंद करके दोबारा खोलें।');
+   return''};
+  const regData=team=>({tid:id,uid:user.uid,ign:String(prof.ign).trim(),ffuid:String(prof.ffuid).trim(),team,utr:'FREE',status:'pending',at:serverTimestamp()});
+  const jb=$('#jb');if(!jb)return;
+  jb.onclick=async()=>{
+   const team=$('#jt').value.trim();
+   if(team.length<2||team.length>24)return dlgMsg(L('Team name must be 2 to 24 characters.','टीम का नाम 2 से 24 अक्षर का हो।'));
+   if(!navigator.onLine)return dlgMsg(L('You are offline. Connect to the internet and try again.','आप ऑफ़लाइन हैं। इंटरनेट जोड़कर दोबारा कोशिश करें।'));
+   jb.disabled=true;
+   try{
+    const err=await live();if(err)return dlgMsg(err);
+    if(paid){
+     // The server takes the fee from the wallet and creates the registration in one step (functions/src/wallet.js).
+     await api.joinPaidTournament(id,team);
+     dlg.close();toast(L(`Done! ${fmt(t.fee)} was taken from your wallet. The admin will confirm your slot.`,`हो गया! वॉलेट से ${fmt(t.fee)} कट गए। एडमिन आपका स्लॉट कन्फर्म करेगा।`));
+    }else{
+     await setDoc(doc(db,'regs',id+'_'+user.uid),regData(team));
+     dlg.close();toast(L('Request sent! The admin will verify it.','रिक्वेस्ट भेज दी! एडमिन जाँच करेगा।'));
+    }}
+   catch(x){dlgMsg(x.code=='permission-denied'?L('Registration was not accepted. It may be closed, full, or already submitted.','रजिस्ट्रेशन स्वीकार नहीं हुई। हो सकता है बंद हो, भर गई हो या पहले से जमा हो।'):api.errText(x))}
+   finally{jb.disabled=false}}
 };
 const cancelBusy=new Set();
 window.cancelReg=async tid=>{
@@ -248,7 +252,7 @@ window.cancelReg=async tid=>{
    tx.update(rr,{status:'cancelled',cancelAt:serverTimestamp()});
    if(st=='approved')tx.update(tr,{filled:Math.max(0,(f.filled||0)-1)}); // frees the slot
    return st});
-  if(res=='pending'||res=='approved')toast(L('Registration cancelled. The slot is free again. If you already paid the entry fee, ask the admin for a refund.','रजिस्ट्रेशन रद्द हो गई और स्लॉट खाली हो गया। एंट्री फ़ीस दे चुके हैं तो एडमिन से रिफ़ंड माँगें।'));
+  if(res=='pending'||res=='approved')toast(L('Registration cancelled. The slot is free again. The entry fee is not refunded automatically. If you paid one, ask the admin to credit it back.','रजिस्ट्रेशन रद्द हो गई और स्लॉट खाली हो गया। एंट्री फ़ीस अपने-आप वापस नहीं होती। दे चुके हैं तो एडमिन से वॉलेट में वापस डलवाएँ।'));
   else if(res=='late')toast(L('It is too late to cancel this registration.','अब यह रजिस्ट्रेशन रद्द नहीं हो सकती।'));
   else toast(L('This registration was already changed.','यह रजिस्ट्रेशन पहले ही बदल चुकी है।'))
  }catch(x){toast(x.code=='permission-denied'?L('Cancellation was not allowed.','रद्द करने की अनुमति नहीं मिली।'):'Error: '+x.message)}
@@ -301,72 +305,21 @@ function profile(){
 const fmt=n=>'₹'+(+n||0).toLocaleString('en-IN');
 const stc=s=>s=='approved'?'ok':(s=='rejected'||s=='cancelled')?'no':'wt';
 function wallet(){
- if(!user){location.hash='login';return}
- if(!prof){A.innerHTML='<div class="sk"></div>';return}
- const tx=[...myTx].sort((a,b)=>(b.at?.seconds??1e12)-(a.at?.seconds??1e12)),ico={deposit:'⬇️',withdraw:'⬆️',prize:'🏆',bonus:'🎁'};
- A.innerHTML=`<div class="card" style="text-align:center"><p class="mut">${L('Main Wallet','मुख्य वॉलेट')}</p><h1 style="color:var(--gold);font-size:38px">${fmt(prof.wallet)}</h1><p class="mut">🎁 ${L('Bonus','बोनस')}: ${fmt(prof.bonus)}</p></div>
- <div class="grid"><div class="card"><h3>${L('Deposit','डिपॉज़िट')}</h3><p class="mut">${L('Pay by UPI QR, GPay, PhonePe or Paytm and send the screenshot. The admin approves it.','UPI QR, GPay, PhonePe या Paytm से पेमेंट करें और स्क्रीनशॉट भेजें। एडमिन अप्रूव करेगा।')}</p><button data-act="payDeposit">⬇️ ${L('Add money','पैसे जोड़ें')}</button></div>
- <div class="card"><h3>${L('Withdraw','निकासी')}</h3><p class="mut">${L('The admin approves it and pays to your UPI ID.','एडमिन अप्रूव करके आपके UPI पर भेजेगा।')}</p>
- <input id="wa" type="number" placeholder="${L('Amount','राशि')}"><input id="wu" placeholder="${L('Your UPI ID (name@bank)','आपका UPI ID (name@bank)')}"><button id="wb" class="c">${L('Withdraw Request','निकासी रिक्वेस्ट')}</button></div></div>
+  if(!user){location.hash='login';return}
+  if(!prof){A.innerHTML='<div class="sk"></div>';return}
+  A.innerHTML=`${wl.summaryCard(prof)}
+  <div class="grid">${wl.addMoneyCard()}${wl.withdrawCard()}</div>
  <div class="grid"><div class="card"><h3>🎟️ ${L('Redeem Code','रिडीम कोड')}</h3><input id="rc" placeholder="${L('Code','कोड')}" style="text-transform:uppercase"><button onclick="redeem()">${L('Redeem','रिडीम करें')}</button></div>
  <div class="card"><h3>🤝 ${L('Referral','रेफ़रल')}</h3><p class="mut">${L('Your code','आपका कोड')}: <b style="color:var(--gold);font-size:18px">${e(prof.refCode||'...')}</b></p>
  <div class="row"><button class="c" onclick="cp(myRefCode())">${L('Copy','कॉपी')}</button><button class="s" onclick="shareRef(myRefCode())">${L('Share','शेयर')}</button></div>
  ${myRefd?`<p class="mut" style="margin-top:8px">${L('Code used','लगाया गया कोड')}: <b>${e(myRefd.byCode)}</b> • <span class="${stc(myRefd.status)}">${e(S(myRefd.status))}</span></p>`:`<input id="rf" placeholder="${L("Friend's referral code",'दोस्त का रेफ़रल कोड')}"><button onclick="applyRef()">${L('Apply','लागू करें')}</button>`}</div></div>
- ${pay.myPayments()}<div class="card"><h3>${L('Transaction History','लेन-देन का इतिहास')}</h3>${tx.map(t=>`<div class="row" style="justify-content:space-between;border-top:1px solid #ffffff14;padding:8px 0"><span>${ico[t.type]||'•'} ${e(S(t.type))}<br><span class="mut">${t.at?new Date(t.at.seconds*1000).toLocaleString():'...'}</span></span><span style="text-align:right"><b class="${t.type=='withdraw'?'no':'ok'}">${t.type=='withdraw'?'-':'+'}${fmt(t.amt)}</b><br><span class="${stc(t.status)}">${e(S(t.status))}</span></span></div>`).join('')||`<p class="mut">${L('No transactions yet.','अभी कोई लेन-देन नहीं।')}</p>`}</div>`;
- const send=async(type,amt,extra)=>{
-  if(!online())return;
-  if(!(Number.isInteger(amt)&&amt>=10&&amt<=50000)){toast(L('Amount must be a whole number between ₹10 and ₹50,000.','राशि ₹10 से ₹50,000 के बीच पूरी संख्या में रखें।'));return}
-  try{await addDoc(collection(db,'txns'),{uid:user.uid,ign:prof.ign,type,amt,status:'pending',at:serverTimestamp(),...extra});clearInputs(...(type=='deposit'?['#da','#du']:['#wa','#wu']));toast(L('Request sent! The admin will verify it.','रिक्वेस्ट भेज दी! एडमिन जाँच करेगा।'))}
-  catch(x){toast('Error: '+x.message)}};
- $('#wb').onclick=()=>{
-  const a=+$('#wa').value,u=$('#wu').value.trim(),pend=myTx.filter(t=>t.type=='withdraw'&&t.status=='pending').reduce((s,t)=>s+t.amt,0);
-  if(!u.includes('@')){toast(L('Enter a valid UPI ID.','सही UPI ID डालें।'));return}
-  if(!Number.isInteger(a)||a<10){toast(L('Amount must be a whole number, minimum ₹10.','राशि पूरी संख्या में और कम से कम ₹10 हो।'));return}
-  if(a+pend>(prof.wallet||0)){toast(L('Not enough balance (pending withdrawals included).','बैलेंस कम है (लंबित निकासी गिनकर)।'));return}
-  send('withdraw',a,{upi:u})};
+  ${wl.historyCards()}`;
+  wl.afterRender();
 }
-const walletAdmin=()=>{const p=[...pendTx].sort((a,b)=>(a.at?.seconds??1e12)-(b.at?.seconds??1e12));
- return`<div class="card"><h3>${L('Wallet Requests','वॉलेट रिक्वेस्ट')} (${p.length})</h3>${p.map(t=>`<div class="mut" style="border-top:1px solid #ffffff14;padding:8px 0"><b>${e(S(t.type))} ${fmt(t.amt)}</b> • ${e(t.ign)} • ${t.type=='deposit'?'UTR <b>'+e(t.utr)+'</b>':'UPI <b>'+e(t.upi)+'</b>'}<div class="row"><button onclick="txR('${t.id}',1)">${L('Approve','अप्रूव')}</button><button class="d" onclick="txR('${t.id}',0)">${L('Reject','रिजेक्ट')}</button></div></div>`).join('')||`<p class="mut">${L('Nothing pending.','कोई लंबित नहीं।')}</p>`}<button class="s" onclick="prize()">🏆 ${L('Prize / Bonus credit','इनाम / बोनस क्रेडिट')}</button>${allTx.filter(t=>t.status!='pending').slice(0,15).map(t=>`<p class="mut" style="border-top:1px solid #ffffff14;padding:6px 0">${e(S(t.type))} ${fmt(t.amt)} • ${e(t.ign||'')} • <span class="${stc(t.status)}">${e(S(t.status))}</span></p>`).join('')}</div>`};
 // In-app notification for one player (shown in the notification centre).
 const note=(b,uid,data)=>b.set(doc(collection(db,'notifs')),{uid,at:Date.now(),...data});
-const txBusy=new Set();
-window.txR=async(id,ok)=>{
- const t=pendTx.find(x=>x.id==id)||allTx.find(x=>x.id==id);if(!t||txBusy.has(id)||!online())return;
- txBusy.add(id);
- try{
-  // The same UTR must never be credited twice.
-  if(ok&&t.type=='deposit'&&t.utr){
-   const dup=await getDocs(query(collection(db,'txns'),where('utr','==',t.utr),where('status','==','approved'),limit(1)));
-   if(!dup.empty){toast(L('This UTR was already approved for another deposit.','यह UTR पहले ही दूसरे डिपॉज़िट में अप्रूव हो चुका है।'));return}
-  }
-  // One atomic step: re-read the request, check it is still pending, move the money, close the request.
-  const res=await runTransaction(db,async tx=>{
-   const tr=doc(db,'txns',id),ts=await tx.get(tr);
-   if(!ts.exists()||ts.data().status!='pending')return'done';
-   const d=ts.data(),ur=doc(db,'users',d.uid),us=await tx.get(ur);
-   if(ok){
-    if(!us.exists())return'nouser';
-    if(!['deposit','withdraw'].includes(d.type)||!(d.amt>0))return'bad';
-    if(d.type=='withdraw'&&(us.data().wallet||0)<d.amt)return'low';
-    tx.update(ur,{wallet:increment(d.type=='withdraw'?-d.amt:d.amt)});
-   }
-   tx.update(tr,{status:ok?'approved':'rejected',doneAt:serverTimestamp(),by:user.uid});
-   tx.set(doc(collection(db,'notifs')),{uid:d.uid,at:Date.now(),k:'txn',type:d.type,amt:d.amt,st:ok?'approved':'rejected'});
-   return d.type;
-  });
-  if(res=='done')toast(L('This request was already processed.','यह रिक्वेस्ट पहले ही प्रोसेस हो चुकी है।'));
-  else if(res=='low')toast(L("The user's wallet balance is too low.",'यूज़र के वॉलेट में बैलेंस कम है।'));
-  else if(res=='nouser'||res=='bad')toast(L('This request is invalid.','यह रिक्वेस्ट सही नहीं है।'));
-  else if(ok&&res=='withdraw')toast(L('Approved. Now send the money to the user by UPI.','अप्रूव हो गया। अब यूज़र को UPI से पैसे भेजें।'));
- }catch(x){toast(x.message)}
- finally{txBusy.delete(id)}};
-window.prize=async u0=>{
- const uid=u0||prompt(L('User UID (Firestore users doc id)?','यूज़र UID (Firestore users doc id)?')),amt=+prompt(L('Amount ₹?','राशि ₹?'));
- if(!uid||!(amt>0))return;const type=confirm(L('OK = Prize, Cancel = Bonus','OK = इनाम, Cancel = बोनस'))?'prize':'bonus',b=writeBatch(db);
- note(b,uid,{k:'txn',type,amt,st:'approved'});
- b.set(doc(collection(db,'txns')),{uid,type,amt,status:'approved',note:'admin',at:serverTimestamp()});
- b.update(doc(db,'users',uid),{wallet:increment(amt)});
- try{await b.commit();toast(L('Credited ✅','क्रेडिट हो गया ✅'))}catch(x){toast(x.message)}};
+// "🏆 Credit" button next to a player in the tournament list: opens the Payment Manager manual credit form.
+window.prize=uid=>pm.openAdjust('credit',typeof uid=='string'?uid:'');
 
 const pts=t=>(t.wins||0)*10+(t.kills||0);
 const ranked=()=>[...teamList].sort((a,b)=>pts(b)-pts(a));
@@ -680,9 +633,9 @@ function admin(){
  <div class="row"><select id="ag"><option>Free Fire MAX</option><option>BGMI</option><option>CODM</option><option>Valorant</option></select><select id="am"><option>Squad</option><option>Duo</option><option>Solo</option></select></div>
  <div class="row"><input id="af" type="number" placeholder="${L('Entry','एंट्री')} ₹" style="flex:1"><input id="ap" type="number" placeholder="${L('Prize','इनाम')} ₹" style="flex:1"><input id="as" type="number" placeholder="${L('Slots','स्लॉट')}" style="flex:1"></div>
  <input id="ad" type="datetime-local"><button id="ac">${L('Create','बनाएँ')}</button></div>
- ${adminManagers()}${adminPanels()}${walletAdmin()}${refAdmin()}${codeAdmin()}${luckyAdmin()}${postAdmin()}${teamAdmin()}<h3>${T('tournaments')}</h3>${tours.map(t=>`<div class="card"><b>${e(t.title)}</b> <span class="mut">${t.filled||0}/${t.slots}</span>
+ ${adminManagers()}${adminPanels()}${refAdmin()}${codeAdmin()}${luckyAdmin()}${postAdmin()}${teamAdmin()}<h3>${T('tournaments')}</h3>${tours.map(t=>`<div class="card"><b>${e(t.title)}</b> <span class="mut">${t.filled||0}/${t.slots}</span>
  <div class="row" style="margin:8px 0"><button class="c" onclick="setRoom('${e(t.id)}')">${L('Set room','रूम सेट करें')}</button><button class="s" onclick="finish('${e(t.id)}')">${L('Mark Completed','पूरा हुआ करें')}</button><button class="d" onclick="delT('${e(t.id)}')">${L('Delete','हटाएँ')}</button></div>
- ${allRegs.filter(r=>r.tid==t.id).map(r=>`<div class="mut" style="border-top:1px solid #ffffff14;padding:8px 0">${e(r.team)} • ${e(r.ign)} • UID ${e(r.ffuid)} • UTR <b>${e(r.utr)}</b> • <span class="${stc(r.status)}">${e(S(r.status))}</span>
+ ${allRegs.filter(r=>r.tid==t.id).map(r=>`<div class="mut" style="border-top:1px solid #ffffff14;padding:8px 0">${e(r.team)} • ${e(r.ign)} • UID ${e(r.ffuid)} • ${r.utr=='WALLET'?'💰 '+L('Wallet','वॉलेट')+' <b>'+fmt(r.paid)+'</b>':r.utr=='FREE'?L('Free','फ्री'):'UTR <b>'+e(r.utr)+'</b>'} • <span class="${stc(r.status)}">${e(S(r.status))}</span>
  ${r.status=='approved'?`<button class="s" onclick="prize('${e(r.uid)}')">🏆 ${L('Credit','क्रेडिट')}</button><button class="s" onclick="score('${r.id}')">📊 ${L('Score','स्कोर')}</button>`:''}${r.status=='pending'?`<div class="row"><button onclick="rv('${r.id}','${e(t.id)}',1)">${L('Approve','अप्रूव')}</button><button class="d" onclick="rv('${r.id}','${e(t.id)}',0)">${L('Reject','रिजेक्ट')}</button></div>`:''}</div>`).join('')}</div>`).join('')}`;
  $('#ac').onclick=async()=>{
   const v=i=>$(i).value,s=new Date(v('#ad')).getTime();
@@ -695,11 +648,6 @@ window.rv=async(rid,tid,ok)=>{
  const r=allRegs.find(x=>x.id==rid),t=tours.find(x=>x.id==tid);if(!r||!t)return'noreg';if(rvBusy.has(rid)||!online())return;
  rvBusy.add(rid);
  try{
-  // One UTR = one approved registration.
-  if(ok&&r.utr&&r.utr!='FREE'){
-   const dup=await getDocs(query(collection(db,'regs'),where('utr','==',r.utr),where('status','==','approved'),limit(2)));
-   if(dup.docs.some(d=>d.id!=rid)){toast(L('This UTR is already approved for another registration.','यह UTR पहले ही दूसरी रजिस्ट्रेशन में अप्रूव हो चुका है।'));return}
-  }
   const st=ok?'approved':'rejected';
   const res=await runTransaction(db,async tx=>{
    const rr=doc(db,'regs',rid),tr=doc(db,'tournaments',tid),rs=await tx.get(rr),ts=await tx.get(tr);
@@ -714,7 +662,8 @@ window.rv=async(rid,tid,ok)=>{
    return'ok'});
   if(res=='done')toast(L('This request was already processed.','यह रिक्वेस्ट पहले ही प्रोसेस हो चुकी है।'));
   else if(res=='full')toast(L('Slots are full. Reject this one or raise the slot count.','स्लॉट भर गए हैं। इसे रिजेक्ट करें या स्लॉट बढ़ाएँ।'));
- if(res=='ok')pay.sync(rid,st);return res
+ if(res=='ok'&&!ok&&r.paid>0)toast(L(`Rejected. The ${fmt(r.paid)} entry fee was NOT refunded automatically. Use Payment Manager > Wallet > Credit if you want to give it back.`,`रिजेक्ट हो गया। ${fmt(r.paid)} की एंट्री फ़ीस अपने-आप वापस नहीं हुई। लौटानी हो तो Payment Manager > Wallet > Credit से वापस डालें।`));
+ return res
  }catch(x){toast(x.message)}
  finally{rvBusy.delete(rid)}};
 // ----- Room ID & password: auto-generated, admin may edit -----
@@ -752,9 +701,9 @@ window.delT=id=>{if(confirm(L('Delete this tournament?','टूर्नाम�
 /* ===== Round 3 start-up ===== */
 const nextRoute=()=>store.get('next')||'profile';
 const needLogin=back=>{store.set('next',back);location.hash='login'};
-Object.assign(C,{db,auth,A,dlg:$('#dlg'),L,e,toast,fmt,S,render,tourCard,needLogin,next:nextRoute,isAdmin,upi:UPI});
+Object.assign(C,{app,db,auth,A,dlg:$('#dlg'),L,e,toast,fmt,S,render,tourCard,needLogin,next:nextRoute,isAdmin});
 for(const[k,get]of Object.entries({lang:()=>lang,user:()=>user,prof:()=>prof,tours:()=>tours,posts:()=>posts,allPosts:()=>allPosts,myRegs:()=>myRegs,loaded:()=>loaded}))Object.defineProperty(C,k,{get});
-social.watchPublic();social.countVisit();pay.watchSettings();
+social.watchPublic();social.countVisit();
 addEventListener('online',()=>social.countVisit());
 setInterval(social.checkReminders,30000);
 startPWA();render();

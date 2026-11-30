@@ -1,10 +1,11 @@
 
 // Offline support. Bump VERSION whenever you upload changed files.
-const VERSION = 'infinity-r3-v9';
+const VERSION = 'infinity-r4-tranzupi-v1';
 const SHELL = ['./', 'index.html', 'r3.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'maskable-512.png', 'og-image.png',
-  'config.js', 'rank.js', 'rewards.js', 'core.js', 'qr.js', 'tournament.js', 'social.js', 'content.js', 'admin.js', 'pwa.js'];
+  'config.js', 'rank.js', 'rewards.js', 'core.js', 'qr.js', 'tournament.js', 'social.js', 'content.js', 'admin.js', 'pwa.js',
+  'walletlib.js', 'tranzupi-client.js', 'wallet.js', 'paymanager.js', 'merchants.js'];
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
-const SDK_FILES = ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(f => SDK + f);
+const SDK_FILES = ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js', 'firebase-functions.js'].map(f => SDK + f);
 
 self.addEventListener('install', ev => {
   ev.waitUntil(caches.open(VERSION).then(c => c.addAll([...SHELL, ...SDK_FILES])).then(() => self.skipWaiting()));

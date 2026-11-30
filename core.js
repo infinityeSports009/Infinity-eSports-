@@ -43,6 +43,13 @@ export function dialog(html) {
 }
 actions.close = () => C.dlg.close();
 
+// Shows a message inside the open dialog (element id "pe"). Returns false so callers can `return dlgMsg(...)`.
+export function dlgMsg(text, bad = true) {
+  const el = document.getElementById('pe');
+  if (el) { el.textContent = text; el.className = bad ? 'no' : 'mut'; }
+  return false;
+}
+
 export async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast(L('Copied ✅', 'कॉपी हो गया ✅')); }
   catch (_) { prompt(L('Copy this:', 'इसे कॉपी करें:'), text); }
