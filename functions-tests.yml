@@ -1,0 +1,12 @@
+name: functions-tests
+on: workflow_dispatch        # runs only when you tap "Run workflow"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --test functions/test/payments.test.js
+      - run: node --experimental-detect-module --test tests/walletlib.test.mjs
