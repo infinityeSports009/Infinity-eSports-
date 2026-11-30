@@ -1,13 +1,28 @@
-// Browser side of the payment system: thin wrappers around the Cloud Functions in /functions.
+// Browser side of the payment system: thin wrappers around the payment API (the Cloudflare Worker in /worker).
 // The browser never sees the TranzUPI user_token; it only receives the hosted payment URL for one order.
-import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js';
 import { C, L } from './core.js';
-import { FUNCTIONS_REGION } from './config.js';
 
-let fns;
-const call = (name, data) => httpsCallable((fns ||= getFunctions(C.app, FUNCTIONS_REGION)), name)(data).then(r => r.data);
+// >>> PASTE YOUR CLOUDFLARE WORKER URL HERE (no slash at the end), e.g. 'https://infinity-pay.yourname.workers.dev'
+export const API_BASE = 'https://infinity-pay.himanshubhai9682.workers.dev';
 
-// Readable text for an error thrown by httpsCallable (business messages come from the server as they are).
+const call = async (name, data) => {
+  const user = C.auth?.currentUser;
+  if (!user) throw Object.assign(new Error(L('Please log in first.', 'पहले लॉगिन करें।')), { code: 'unauthenticated' });
+  if (!/^https:\/\//i.test(API_BASE)) throw Object.assign(new Error('Failed to fetch'), { code: 'unavailable' }); // not set up yet
+  let res;
+  try {
+    res = await fetch(`${API_BASE.replace(/\/+$/, '')}/${name}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + (await user.getIdToken()) },
+      body: JSON.stringify(data || {})
+    });
+  } catch { throw Object.assign(new Error('Failed to fetch'), { code: 'unavailable' }); }
+  let j = null; try { j = await res.json(); } catch { /* not JSON */ }
+  if (res.ok && j?.ok) return j.data;
+  throw Object.assign(new Error(j?.message || 'internal'), { code: j?.code || 'internal' });
+};
+
+// Readable text for an error thrown by call() (business messages come from the server as they are).
 export function errText(x) {
   const code = String(x?.code || '').replace('functions/', '');
   if ((code === 'not-found' && /^not[_ ]?found$/i.test(String(x?.message || '').trim())) || /^(internal|failed to fetch|load failed)$/i.test(String(x?.message || '').trim())) return L('The payment service is not live yet. Please try later.', 'पेमेंट सर्विस अभी चालू नहीं है। बाद में कोशिश करें।');
