@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Infinity deploy check</title>
+<style>body{font:15px/1.6 system-ui,sans-serif;background:#111;color:#eee;padding:16px}.ok{color:#4ade80}.bad{color:#f87171;font-weight:700}code{color:#fbbf24}</style></head><body>
+<h2>Infinity Esports – deploy check</h2><p>Open <code>/check.html</code> on your GitHub Pages site. Every line must be green.</p><pre id="out">running…</pre>
+<script type="module">
+const out=document.getElementById('out');let bad=0;const log=(ok,msg)=>{if(!ok)bad++;out.innerHTML+=`\n<span class="${ok?'ok':'bad'}">${ok?'OK  ':'FAIL'}</span> ${msg}`};
+out.textContent='';
+const mods=['config.js','rank.js','rewards.js','core.js','walletlib.js','tranzupi-client.js','qr.js','tournament.js','social.js','content.js','admin.js','pwa.js','wallet.js','paymanager.js','merchants.js'];
+const need={ 'config.js':['CANCEL_BEFORE_MIN','ROOM_AUTO_MIN','PHONE_OTP_ENABLED','CLOUDINARY','REMIND_MIN','PAY','FUNCTIONS_REGION'],
+ 'wallet.js':['watch'],'merchants.js':['merchantPanel'],'tranzupi-client.js':[] };
+for(const f of mods){
+  try{const m=await import('./'+f+'?chk='+Date.now());
+    const miss=(need[f]||[]).filter(k=>!(k in m));
+    log(!miss.length,f+(miss.length?' – missing exports: '+miss.join(', '):''));
+  }catch(err){log(false,f+' – '+(err&&err.message||err)+'  (file missing, wrong content, or a Cloud Functions file)')}
+}
+out.innerHTML+=`\n\n${bad?'<span class="bad">'+bad+' problem(s). Re-upload the files marked FAIL from the ZIP root.</span>':'<span class="ok">All browser files are correct. If index.html still looks black, clear site data / use the Clear cache button.</span>'}`;
+</script></body></html>

@@ -1,163 +1,174 @@
-// Wallet operations that move money. All run on the server inside Firestore transactions:
-// tournament entry fee, withdrawal request (balance hold), admin withdrawal decisions, admin manual credit/debit.
-//
-// There is NO automatic payout and NO automatic refund anywhere in this file. Withdrawals are paid by the admin by
-// hand and then marked "paid" with the UTR. A rejected withdrawal only releases the balance that was put on hold.
-import { LIMITS } from './config.js';
-import { AppError, cleanUtr, wholeAmount } from './util.js';
+// Player wallet: balance and totals, Add Money (TranzUPI), Deposit History, Withdrawal request + history,
+// full Transaction History. Money only moves on the server (see /functions); this file only shows data and
+// calls the Cloud Functions.
+import { collection, onSnapshot, query, where } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { C, L, e, actions, toast, online, when, store } from './core.js';
+import { PAY } from './config.js';
+import * as api from './tranzupi-client.js';
+import { CREDIT_TYPES, STATUS_LABEL, TYPE_LABEL, depositError, label, ms, statusClass, summarize, validAccount, validIfsc, validUpi, withdrawError } from './walletlib.js';
 
-const col = (db, name) => db.collection(name);
-const FF_UID = /^\d{6,15}$/;
-const UPI_RE = /^[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{2,32}$/;
-const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
-const ACCOUNT_RE = /^\d{9,18}$/;
-const note = (ctx, tx, uid, data) => tx.set(col(ctx.db, 'notifs').doc(), { uid, at: (ctx.now ?? Date.now)(), ...data });
+const W = { ledger: [], deps: [], wds: [], filter: 'all', method: 'upi', busy: false, checked: {}, sweeping: false, sig: {}, timer: null, poll: null };
+const lang = () => C.lang;
+const lab = (st) => label(STATUS_LABEL, st, lang());
+const newest = (a, b) => (ms(b.at) || Date.now()) - (ms(a.at) || Date.now());
+const changed = (key, data) => { const s = JSON.stringify(data); if (W.sig[key] === s) return false; W.sig[key] = s; return true; };
 
-/* ---------- Tournament entry fee ---------- */
-export async function joinTournament(ctx, { uid, tid, team }) {
-  const { db, fv } = ctx;
-  const teamName = String(team ?? '').trim();
-  if (typeof tid !== 'string' || !/^[\w-]{1,60}$/.test(tid)) throw new AppError('invalid-argument', 'Bad tournament.');
-  if (teamName.length < 2 || teamName.length > 24) throw new AppError('invalid-argument', 'Team name must be 2 to 24 characters.');
+/* ---------- Live data (called from index.html on login / logout) ---------- */
+export function watch(uid, unsubs) {
+  W.ledger = []; W.deps = []; W.wds = []; W.sig = {}; W.checked = {};
+  if (!uid) return;
+  const live = (name, key, sig) => unsubs.push(onSnapshot(query(collection(C.db, name), where('uid', '==', uid)), q => {
+    W[key] = q.docs.map(d => ({ id: d.id, ...d.data() })).sort(newest);
+    if (changed(key, W[key].map(sig))) C.render();
+  }, () => {}));
+  live('txns', 'ledger', r => [r.id, r.status, r.utr]);
+  live('deposits', 'deps', d => [d.id, d.status, d.utr, d.flag]);
+  live('withdrawals', 'wds', w => [w.id, w.status, w.utr, w.reason]);
+  // While the wallet page is open, keep asking about unpaid orders (the webhook usually credits first).
+  clearInterval(W.poll);
+  W.poll = setInterval(() => { if (location.hash.slice(1).split('/')[0] === 'wallet') sweep(); }, 20000);
+  unsubs.push(() => clearInterval(W.poll));
+}
+export const totals = () => summarize(W.ledger);
+export const pendingCount = () => W.deps.filter(d => d.status === 'pending' && d.paymentUrl).length;
 
-  return db.runTransaction(async tx => {
-    const tRef = col(db, 'tournaments').doc(tid), rRef = col(db, 'regs').doc(`${tid}_${uid}`), uRef = col(db, 'users').doc(uid);
-    const [tSnap, rSnap, uSnap] = await Promise.all([tx.get(tRef), tx.get(rRef), tx.get(uRef)]);
-    if (!tSnap.exists) throw new AppError('not-found', 'Tournament not found.');
-    if (!uSnap.exists) throw new AppError('failed-precondition', 'Complete your profile first.');
-    const t = tSnap.data(), u = uSnap.data(), now = (ctx.now ?? Date.now)();
-    const fee = Number(t.fee) || 0;
-
-    if (!Number.isInteger(fee) || fee < 0) throw new AppError('failed-precondition', 'This tournament has an invalid entry fee.');
-    if (fee === 0) throw new AppError('failed-precondition', 'This tournament is free. Register without payment.');
-    if (t.done || !(t.start > now)) throw new AppError('failed-precondition', 'Registration is closed for this tournament.');
-    if ((t.filled || 0) >= t.slots) throw new AppError('failed-precondition', 'Slots are full.');
-    if (rSnap.exists && ['pending', 'approved'].includes(rSnap.data().status)) throw new AppError('already-exists', 'You are already registered for this tournament.');
-    const ign = String(u.ign || '').trim(), ffuid = String(u.ffuid || '').trim();
-    if (!ign || !FF_UID.test(ffuid)) throw new AppError('failed-precondition', 'Add your in-game name and a valid Free Fire UID in Profile first.');
-
-    // Not registered for another tournament within +-1 hour.
-    const mine = await tx.get(col(db, 'regs').where('uid', '==', uid));
-    const live = mine.docs.filter(d => d.id !== rRef.id && ['pending', 'approved'].includes(d.data().status));
-    const others = live.length ? await tx.getAll(...live.map(d => col(db, 'tournaments').doc(d.data().tid))) : [];
-    if (others.some(o => o.exists && Math.abs(o.data().start - t.start) < LIMITS.CLASH_MS)) {
-      throw new AppError('failed-precondition', 'You are already registered for another tournament at about the same time.');
+/* ---------- Re-verify unpaid orders with TranzUPI (server asks the gateway, credits at most once) ---------- */
+async function sweep() {
+  if (W.sweeping || !C.user || !navigator.onLine) return;
+  const now = Date.now();
+  const due = W.deps.filter(d => d.status === 'pending' && d.paymentUrl && now - ms(d.at) < 864e5 && now - (W.checked[d.id] || 0) > 20000).slice(0, 3);
+  if (!due.length) return;
+  W.sweeping = true;
+  try {
+    for (const d of due) {
+      W.checked[d.id] = Date.now();
+      try {
+        const r = await api.verifyDeposit(d.id);
+        if (r.result === 'credited') toast(L(`₹${d.amount} added to your wallet ✅`, `₹${d.amount} वॉलेट में जुड़ गए ✅`));
+      } catch (_) { /* try again later */ }
     }
+  } finally { W.sweeping = false; }
+}
+// Called after the wallet page is drawn (right after returning from the payment page this credits the money).
+export function afterRender() { clearTimeout(W.timer); W.timer = setTimeout(sweep, 700); }
 
-    const balance = Number(u.wallet) || 0;
-    if (balance < fee) throw new AppError('failed-precondition', `Not enough balance. Entry fee is ₹${fee}, your wallet has ₹${balance}.`);
+/* ---------- Cards ---------- */
+const tile = (t, v) => `<div class="card tile"><span class="mut">${t}</span><b>${C.fmt(v)}</b></div>`;
 
-    const ledgerRef = col(db, 'txns').doc();
-    tx.update(uRef, { wallet: fv.increment(-fee) });
-    tx.set(ledgerRef, { uid, ign, type: 'entry_fee', amt: fee, status: 'approved', tid, title: String(t.title || '').slice(0, 80), regId: rRef.id, v: 2, at: fv.serverTimestamp() });
-    tx.set(rRef, { tid, uid, ign, ffuid, team: teamName, utr: 'WALLET', paid: fee, txnId: ledgerRef.id, status: 'pending', at: fv.serverTimestamp() });
-    return { ok: true, regId: rRef.id, balance: balance - fee };
-  });
+export function summaryCard(prof) {
+  const t = totals();
+  return `<div class="card" style="text-align:center"><p class="mut">${L('Available Balance', 'उपलब्ध बैलेंस')}</p><h1 style="color:var(--gold);font-size:38px">${C.fmt(prof.wallet)}</h1>
+  <p class="mut">🎁 ${L('Bonus', 'बोनस')}: ${C.fmt(prof.bonus)}${t.onHold ? ` • ⏳ ${L('On hold for withdrawal', 'निकासी के लिए रोका')}: ${C.fmt(t.onHold)}` : ''}</p></div>
+  <div class="tiles">${tile(L('Total Deposit', 'कुल डिपॉज़िट'), t.deposit)}${tile(L('Total Winning', 'कुल इनाम'), t.winning)}${tile(L('Total Entry Fees', 'कुल एंट्री फ़ीस'), t.entryFees)}${tile(L('Total Withdrawal', 'कुल निकासी'), t.withdrawn)}</div>`;
 }
 
-/* ---------- Withdrawal request (the amount is put on hold at once) ---------- */
-function readPayout(d) {
-  const method = d.method;
-  if (method === 'upi') {
-    const upi = String(d.upi ?? '').trim();
-    if (!UPI_RE.test(upi)) throw new AppError('invalid-argument', 'Enter a valid UPI ID (name@bank).');
-    return { method, upi };
+export function addMoneyCard() {
+  return `<div class="card"><h3>⬇️ ${L('Add Money', 'पैसे जोड़ें')}</h3>
+  <p class="mut">${L('Pay with any UPI app on the secure TranzUPI page. The money is added to your wallet automatically after the payment succeeds.', 'TranzUPI के सुरक्षित पेज पर किसी भी UPI ऐप से पेमेंट करें। पेमेंट सफल होते ही पैसे अपने-आप वॉलेट में जुड़ जाते हैं।')}</p>
+  <input id="wl-amt" type="number" inputmode="numeric" min="${PAY.MIN_DEPOSIT}" max="${PAY.MAX_DEPOSIT}" placeholder="${L('Amount', 'राशि')} (₹${PAY.MIN_DEPOSIT} - ₹${PAY.MAX_DEPOSIT.toLocaleString('en-IN')})">
+  <div class="row">${PAY.QUICK_AMOUNTS.map(a => `<button type="button" class="s" data-act="wlQuick" data-id="${a}">₹${a}</button>`).join('')}</div>
+  <button data-act="wlDeposit" style="margin-top:8px">💳 ${L('Pay with TranzUPI', 'TranzUPI से पेमेंट करें')}</button></div>`;
+}
+
+export function withdrawCard() {
+  const upi = W.method === 'upi';
+  return `<div class="card"><h3>⬆️ ${L('Withdraw', 'निकासी')}</h3>
+  <p class="mut">${L('The amount is held at once. The admin approves and sends the money by hand, then adds the UTR here. If rejected, the amount comes back to your wallet.', 'राशि तुरंत रोक ली जाती है। एडमिन अप्रूव करके खुद पैसे भेजता है और यहाँ UTR डालता है। रिजेक्ट होने पर राशि वॉलेट में लौट आती है।')} ${L('Bonus cannot be withdrawn.', 'बोनस की निकासी नहीं होती।')}</p>
+  <input id="wl-wamt" type="number" inputmode="numeric" min="${PAY.MIN_WITHDRAW}" max="${PAY.MAX_WITHDRAW}" placeholder="${L('Amount', 'राशि')} (₹${PAY.MIN_WITHDRAW}+)">
+  <div class="row"><button type="button" class="${upi ? 'c' : 's'}" data-act="wlMethod" data-id="upi">UPI ID</button><button type="button" class="${upi ? 's' : 'c'}" data-act="wlMethod" data-id="bank">🏦 ${L('Bank', 'बैंक')}</button></div>
+  ${upi ? `<input id="wl-upi" autocomplete="off" placeholder="${L('Your UPI ID (name@bank)', 'आपका UPI ID (name@bank)')}">`
+    : `<input id="wl-holder" autocomplete="off" placeholder="${L('Account holder name', 'खाताधारक का नाम')}"><input id="wl-acc" inputmode="numeric" autocomplete="off" placeholder="${L('Account number', 'खाता संख्या')}"><input id="wl-ifsc" autocomplete="off" style="text-transform:uppercase" placeholder="IFSC"><input id="wl-bank" autocomplete="off" placeholder="${L('Bank name (optional)', 'बैंक का नाम (वैकल्पिक)')}">`}
+  <button class="c" data-act="wlWithdraw">${L('Withdrawal Request', 'निकासी रिक्वेस्ट')}</button></div>`;
+}
+
+const row = (left, right) => `<div class="row between line"><span class="grow">${left}</span><span style="text-align:right">${right}</span></div>`;
+
+function depositRow(d) {
+  const st = d.status, pend = st === 'pending';
+  const warn = d.flag ? `<br><span class="no">⚠️ ${L('Under review by the admin. Contact support with this order ID.', 'एडमिन जाँच रहा है। सपोर्ट को यह ऑर्डर ID बताएँ।')}</span>` : '';
+  return row(
+    `⬇️ ${L('Deposit', 'डिपॉज़िट')}<br><span class="mut">${d.at ? when(ms(d.at)) : '...'}<br>${L('Order', 'ऑर्डर')}: ${e(d.id)}${d.utr ? `<br>UTR: ${e(d.utr)}` : ''}</span>${warn}
+     ${pend ? `<div class="row" style="margin-top:4px"><button type="button" class="s" style="padding:6px 10px" data-act="wlCheck" data-id="${e(d.id)}">🔄 ${L('Check status', 'स्टेटस जाँचें')}</button>${d.paymentUrl ? `<button type="button" class="s" style="padding:6px 10px" data-act="wlResume" data-id="${e(d.id)}">${L('Continue payment', 'पेमेंट जारी रखें')}</button>` : ''}</div>` : ''}`,
+    `<b>${C.fmt(d.amount)}</b><br><span class="${statusClass(st)}">${e(lab(st))}</span>`);
+}
+function withdrawRow(w) {
+  const where = w.method === 'bank' ? `${e(w.bank?.bankName || 'Bank')} ••${e(String(w.bank?.account || '').slice(-4))}` : e(w.upi || '');
+  return row(
+    `⬆️ ${L('Withdrawal', 'निकासी')}<br><span class="mut">${w.at ? when(ms(w.at)) : '...'} • ${where}${w.status === 'paid' && w.utr ? `<br>UTR: ${e(w.utr)}` : ''}</span>${w.status === 'rejected' && w.reason ? `<br><span class="no">${e(w.reason)}</span>` : ''}`,
+    `<b>${C.fmt(w.amount)}</b><br><span class="${statusClass(w.status)}">${e(lab(w.status))}</span>`);
+}
+
+const FILTERS = [['all', 'All', 'सभी'], ['deposit', 'Deposits', 'डिपॉज़िट'], ['withdraw', 'Withdrawals', 'निकासी'], ['entry_fee', 'Entry fees', 'एंट्री फ़ीस'], ['prize', 'Winnings', 'इनाम']];
+function ledgerRow(t) {
+  const credit = CREDIT_TYPES.includes(t.type), dead = ['rejected', 'failed', 'cancelled'].includes(t.status);
+  const name = label(TYPE_LABEL, t.type, lang()), extra = t.type === 'entry_fee' && t.title ? ` • ${e(t.title)}` : t.note && t.manual ? ` • ${e(t.note)}` : '';
+  return row(`${e(name)}${extra}<br><span class="mut">${t.at ? when(ms(t.at)) : '...'}${t.utr ? ` • UTR ${e(t.utr)}` : ''}</span>`,
+    `<b class="${dead ? 'mut' : credit ? 'ok' : 'no'}" ${dead ? 'style="text-decoration:line-through"' : ''}>${credit ? '+' : '-'}${C.fmt(t.amt)}</b><br><span class="${statusClass(t.status)}">${e(lab(t.status === 'approved' && t.type === 'deposit' ? 'success' : t.status))}</span>`);
+}
+
+export function historyCards() {
+  const tx = W.ledger.filter(t => W.filter === 'all' || t.type === W.filter);
+  return `<div class="card"><h3>🧾 ${L('Deposit History', 'डिपॉज़िट हिस्ट्री')}</h3>${W.deps.slice(0, 20).map(depositRow).join('') || `<p class="mut">${L('No deposits yet.', 'अभी कोई डिपॉज़िट नहीं।')}</p>`}</div>
+  <div class="card"><h3>📤 ${L('Withdrawal History', 'निकासी हिस्ट्री')}</h3>${W.wds.slice(0, 20).map(withdrawRow).join('') || `<p class="mut">${L('No withdrawals yet.', 'अभी कोई निकासी नहीं।')}</p>`}</div>
+  <div class="card"><h3>${L('Transaction History', 'लेन-देन का इतिहास')}</h3>
+  <div class="row">${FILTERS.map(([k, en, hi]) => `<button type="button" class="${W.filter === k ? 'c' : 's'}" style="padding:6px 10px" data-act="wlFilter" data-id="${k}">${L(en, hi)}</button>`).join('')}</div>
+  ${tx.slice(0, 50).map(ledgerRow).join('') || `<p class="mut">${L('No transactions yet.', 'अभी कोई लेन-देन नहीं।')}</p>`}</div>`;
+}
+
+/* ---------- Actions ---------- */
+const val = id => document.getElementById(id)?.value ?? '';
+actions.wlQuick = id => { const el = document.getElementById('wl-amt'); if (el) { el.value = id; el.focus(); } };
+actions.wlFilter = id => { W.filter = id; C.render(); };
+actions.wlMethod = id => { if (id === 'upi' || id === 'bank') { W.method = id; C.render(); } };
+
+actions.wlDeposit = async (_, btn) => {
+  if (W.busy) return;
+  if (!C.user) return C.needLogin('wallet');
+  const amt = Number(val('wl-amt'));
+  const err = depositError(amt);
+  if (err) return toast(L(err, `राशि ₹${PAY.MIN_DEPOSIT} से ₹${PAY.MAX_DEPOSIT} के बीच पूरी संख्या में रखें।`));
+  if (!online()) return;
+  W.busy = true; if (btn) btn.disabled = true;
+  try {
+    const r = await api.createDeposit(amt);
+    store.set('wl-order', r.orderId);
+    location.href = r.paymentUrl; // hosted TranzUPI payment page; the player returns to the wallet afterwards
+  } catch (x) { toast(api.errText(x)); }
+  finally { W.busy = false; if (btn) btn.disabled = false; }
+};
+actions.wlResume = id => { const d = W.deps.find(x => x.id === id); if (d && /^https:\/\//i.test(d.paymentUrl || '')) location.href = d.paymentUrl; };
+actions.wlCheck = async (id, btn) => {
+  if (W.busy || !online()) return;
+  W.busy = true; if (btn) btn.disabled = true;
+  try {
+    const r = await api.verifyDeposit(id);
+    toast(r.result === 'credited' || r.status === 'success' ? L('Payment successful. Money added ✅', 'पेमेंट सफल। पैसे जुड़ गए ✅')
+      : r.status === 'failed' ? L('This payment failed.', 'यह पेमेंट असफल रहा।') : L('Payment not received yet. If you have paid, wait a minute and check again.', 'पेमेंट अभी नहीं मिला। पेमेंट कर चुके हैं तो एक मिनट रुककर फिर जाँचें।'));
+  } catch (x) { toast(api.errText(x)); }
+  finally { W.busy = false; if (btn) btn.disabled = false; }
+};
+
+actions.wlWithdraw = async (_, btn) => {
+  if (W.busy || !C.user) return;
+  const amt = Number(val('wl-wamt')), err = withdrawError(amt);
+  if (err) return toast(L(err, `राशि ₹${PAY.MIN_WITHDRAW} से ₹${PAY.MAX_WITHDRAW} के बीच पूरी संख्या में रखें।`));
+  const data = { amount: amt, method: W.method };
+  if (W.method === 'upi') {
+    data.upi = val('wl-upi').trim();
+    if (!validUpi(data.upi)) return toast(L('Enter a valid UPI ID (name@bank).', 'सही UPI ID डालें (name@bank)।'));
+  } else {
+    data.bank = { holder: val('wl-holder').trim(), account: val('wl-acc').replace(/\s+/g, ''), ifsc: val('wl-ifsc').trim().toUpperCase(), bankName: val('wl-bank').trim() };
+    if (data.bank.holder.length < 2) return toast(L('Enter the account holder name.', 'खाताधारक का नाम डालें।'));
+    if (!validAccount(data.bank.account)) return toast(L('Enter a valid account number (9 to 18 digits).', 'सही खाता संख्या डालें (9 से 18 अंक)।'));
+    if (!validIfsc(data.bank.ifsc)) return toast(L('Enter a valid IFSC code.', 'सही IFSC कोड डालें।'));
   }
-  if (method === 'bank') {
-    const b = d.bank || {};
-    const holder = String(b.holder ?? '').trim(), account = String(b.account ?? '').replace(/\s+/g, ''), ifsc = String(b.ifsc ?? '').trim().toUpperCase(), bankName = String(b.bankName ?? '').trim();
-    if (holder.length < 2 || holder.length > 60) throw new AppError('invalid-argument', 'Enter the account holder name.');
-    if (!ACCOUNT_RE.test(account)) throw new AppError('invalid-argument', 'Enter a valid bank account number (9 to 18 digits).');
-    if (!IFSC_RE.test(ifsc)) throw new AppError('invalid-argument', 'Enter a valid IFSC code.');
-    if (bankName.length > 60) throw new AppError('invalid-argument', 'Bank name is too long.');
-    return { method, bank: { holder, account, ifsc, bankName } };
-  }
-  throw new AppError('invalid-argument', 'Choose UPI or Bank.');
-}
-
-export async function requestWithdrawal(ctx, { uid, amount, ...rest }) {
-  const { db, fv } = ctx;
-  const amt = wholeAmount(amount, LIMITS.MIN_WITHDRAW, LIMITS.MAX_WITHDRAW);
-  const payout = readPayout(rest);
-
-  return db.runTransaction(async tx => {
-    const uRef = col(db, 'users').doc(uid);
-    const [uSnap, pend] = await Promise.all([tx.get(uRef), tx.get(col(db, 'withdrawals').where('uid', '==', uid).where('status', '==', 'pending'))]);
-    if (!uSnap.exists) throw new AppError('failed-precondition', 'Complete your profile first.');
-    if (pend.size >= LIMITS.MAX_PENDING_WITHDRAWALS) throw new AppError('resource-exhausted', 'You already have pending withdrawal requests. Wait for the admin.');
-    const balance = Number(uSnap.data().wallet) || 0;
-    if (balance < amt) throw new AppError('failed-precondition', `Not enough balance. Your wallet has ₹${balance}.`);
-    const ign = String(uSnap.data().ign || '').slice(0, 100);
-
-    const wRef = col(db, 'withdrawals').doc(), lRef = col(db, 'txns').doc(`wd_${wRef.id}`);
-    tx.update(uRef, { wallet: fv.increment(-amt) });
-    tx.set(wRef, { uid, ign, amount: amt, ...payout, status: 'pending', utr: '', reason: '', ledgerId: lRef.id, v: 2, at: fv.serverTimestamp() });
-    tx.set(lRef, { uid, ign, type: 'withdraw', amt, status: 'pending', withdrawalId: wRef.id, v: 2, at: fv.serverTimestamp() });
-    return { ok: true, id: wRef.id, balance: balance - amt };
-  });
-}
-
-/* ---------- Admin: approve / reject / mark paid ---------- */
-export async function decideWithdrawal(ctx, { adminUid, id, action, utr, reason }) {
-  const { db, fv } = ctx;
-  if (typeof id !== 'string' || !/^[\w-]{1,60}$/.test(id)) throw new AppError('invalid-argument', 'Bad request id.');
-  if (!['approve', 'reject', 'paid'].includes(action)) throw new AppError('invalid-argument', 'Unknown action.');
-  const cleanedUtr = cleanUtr(utr);
-  if (action === 'paid' && cleanedUtr.length < 6) throw new AppError('invalid-argument', 'Enter the UTR / transaction ID of the payment you made (6 to 40 letters or numbers).');
-  const why = String(reason ?? '').trim().slice(0, 120);
-
-  return db.runTransaction(async tx => {
-    const wRef = col(db, 'withdrawals').doc(id), wSnap = await tx.get(wRef);
-    if (!wSnap.exists) throw new AppError('not-found', 'Request not found.');
-    const w = wSnap.data();
-    const uRef = col(db, 'users').doc(w.uid), lRef = col(db, 'txns').doc(w.ledgerId || `wd_${id}`);
-    const [uSnap, lSnap] = await Promise.all([tx.get(uRef), tx.get(lRef)]);
-    const setLedger = patch => { if (lSnap.exists) tx.update(lRef, patch); };
-    const tell = st => note(ctx, tx, w.uid, { k: 'txn', type: 'withdraw', amt: w.amount, st });
-
-    if (action === 'approve') {
-      if (w.status !== 'pending') throw new AppError('failed-precondition', `This request is already ${w.status}.`);
-      tx.update(wRef, { status: 'approved', approvedAt: fv.serverTimestamp(), by: adminUid });
-      setLedger({ status: 'approved' }); tell('approved');
-      return { result: 'approved' };
-    }
-    if (action === 'paid') {
-      if (!['pending', 'approved'].includes(w.status)) throw new AppError('failed-precondition', `This request is already ${w.status}.`);
-      tx.update(wRef, { status: 'paid', utr: cleanedUtr, paidAt: fv.serverTimestamp(), by: adminUid, ...(w.status === 'pending' ? { approvedAt: fv.serverTimestamp() } : {}) });
-      setLedger({ status: 'paid', utr: cleanedUtr }); tell('paid');
-      return { result: 'paid' };
-    }
-    // reject: only pending/approved requests; the held amount goes back to the player's wallet.
-    if (!['pending', 'approved'].includes(w.status)) throw new AppError('failed-precondition', `This request is already ${w.status}.`);
-    if (!uSnap.exists) throw new AppError('failed-precondition', 'The player account no longer exists.');
-    tx.update(uRef, { wallet: fv.increment(w.amount) });
-    tx.update(wRef, { status: 'rejected', reason: why, rejectedAt: fv.serverTimestamp(), by: adminUid });
-    setLedger({ status: 'rejected', reason: why }); tell('rejected');
-    return { result: 'rejected' };
-  });
-}
-
-/* ---------- Admin: manual wallet credit / debit ---------- */
-const CREDIT_TYPES = { prize: 'prize', bonus: 'bonus', adjustment: 'admin_credit' };
-
-export async function adjustWallet(ctx, { adminUid, uid, direction, kind, amount, note: text }) {
-  const { db, fv } = ctx;
-  if (typeof uid !== 'string' || !/^[\w-]{1,128}$/.test(uid)) throw new AppError('invalid-argument', 'Enter the player UID.');
-  if (!['credit', 'debit'].includes(direction)) throw new AppError('invalid-argument', 'Choose credit or debit.');
-  const amt = wholeAmount(amount, 1, LIMITS.MAX_ADJUST);
-  const why = String(text ?? '').trim();
-  if (why.length < 3 || why.length > 120) throw new AppError('invalid-argument', 'Write a short reason (3 to 120 characters).');
-  const type = direction === 'debit' ? 'admin_debit' : CREDIT_TYPES[kind || 'adjustment'];
-  if (!type) throw new AppError('invalid-argument', 'Unknown credit type.');
-
-  return db.runTransaction(async tx => {
-    const uRef = col(db, 'users').doc(uid), uSnap = await tx.get(uRef);
-    if (!uSnap.exists) throw new AppError('not-found', 'No player with this UID.');
-    const balance = Number(uSnap.data().wallet) || 0;
-    if (direction === 'debit' && balance < amt) throw new AppError('failed-precondition', `The wallet has only ₹${balance}. A wallet cannot go negative.`);
-    tx.update(uRef, { wallet: fv.increment(direction === 'debit' ? -amt : amt) });
-    tx.set(col(db, 'txns').doc(), { uid, ign: String(uSnap.data().ign || '').slice(0, 100), type, amt, status: 'approved', note: why, by: adminUid, manual: true, v: 2, at: fv.serverTimestamp() });
-    note(ctx, tx, uid, { k: 'txn', type, amt, st: 'approved' });
-    return { ok: true, balance: balance + (direction === 'debit' ? -amt : amt) };
-  });
-}
+  if (C.prof && amt > (C.prof.wallet || 0)) return toast(L('Not enough balance.', 'बैलेंस कम है।'));
+  if (!online()) return;
+  W.busy = true; if (btn) btn.disabled = true;
+  try {
+    await api.requestWithdrawal(data);
+    ['wl-wamt', 'wl-upi', 'wl-holder', 'wl-acc', 'wl-ifsc', 'wl-bank'].forEach(i => { const el = document.getElementById(i); if (el) el.value = ''; });
+    toast(L('Request sent! The amount is on hold until the admin pays you.', 'रिक्वेस्ट भेज दी! एडमिन के भुगतान तक राशि रोकी गई है।'));
+  } catch (x) { toast(api.errText(x)); }
+  finally { W.busy = false; if (btn) btn.disabled = false; }
+};
