@@ -48,6 +48,22 @@ dialog{background:#10162a;color:var(--tx);border:1px solid #ffffff22;border-radi
 <noscript><p style="padding:16px">Infinity Esports: Free Fire MAX tournaments. Please enable JavaScript.</p></noscript>
 <div id="snack" role="alert" hidden></div><div id="recaptcha"></div>
 <dialog id="dlg"></dialog>
+<script>
+/* Boot guard: if the app module fails to start (broken file, blocked script, old cache) show a message instead of skeletons forever. */
+(function(){
+ function fail(why){
+  if(window.__booted||window.__failShown)return;window.__failShown=1;
+  var a=document.getElementById('app');if(!a)return;
+  a.innerHTML='<div style="padding:20px;text-align:center;line-height:1.6"><h2>⚠️ App could not start / ऐप शुरू नहीं हो सका</h2><p style="opacity:.8">Please check your internet and reload. / इंटरनेट जाँचकर रीलोड करें।</p><p><button id="bgfix" style="padding:12px 20px;border-radius:12px;border:0;background:#ffc400;font-weight:700">Clear cache &amp; reload / कैश साफ़ करके रीलोड</button></p><p style="opacity:.5;font-size:12px">'+String(why||'').replace(/[<>&]/g,' ').slice(0,200)+'</p></div>';
+  document.getElementById('bgfix').onclick=function(){
+   var done=function(){location.reload()};
+   Promise.all([navigator.serviceWorker?navigator.serviceWorker.getRegistrations().then(function(r){return Promise.all(r.map(function(x){return x.unregister()}))}):0,window.caches?caches.keys().then(function(k){return Promise.all(k.map(function(x){return caches.delete(x)}))}):0]).then(done,done)};
+ }
+ addEventListener('error',function(e){if(!window.__booted)setTimeout(function(){fail(e.message)},1500)});
+ addEventListener('unhandledrejection',function(e){if(!window.__booted)setTimeout(function(){fail(e.reason&&e.reason.message)},3000)});
+ setTimeout(function(){fail('timeout')},15000);
+})();
+</script>
 <script type="module">
 import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import{getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signInWithPopup,GoogleAuthProvider,signOut,sendPasswordResetEmail}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -706,6 +722,6 @@ for(const[k,get]of Object.entries({lang:()=>lang,user:()=>user,prof:()=>prof,tou
 social.watchPublic();social.countVisit();
 addEventListener('online',()=>social.countVisit());
 setInterval(social.checkReminders,30000);
-startPWA();render();
+startPWA();render();window.__booted=true;
 /* Firestore security rules are in firestore.rules (publish them in Firebase Console). */
 </script></body></html>

@@ -17,6 +17,12 @@
 - **Phone OTP:** Firebase me Phone provider enable karo, domain authorize karo, `PHONE_OTP_ENABLED = true`.
 - **Avatar:** Cloudinary me unsigned upload preset banao (sirf images, chhoti size limit), `cloudName` aur `uploadPreset` bharo.
 
+## ⚠️ GitHub upload ka sahi tareeka (blank / skeleton screen se bachne ke liye)
+ZIP ke **folders waise ke waise** upload karo (`functions/`, `docs/`, `tests/`, `.github/`). Files ko flat (sab root me) mat daalo.
+`functions/src/config.js`, `functions/src/wallet.js`, `functions/src/merchants.js` ka naam root ki `config.js`, `wallet.js`, `merchants.js` jaisa hai. Root me overwrite ho gaye to website ke imports toot jate hain aur sirf skeleton dikhta hai.
+GitHub par **Replace** purani files delete nahi karta. Ye files repo se khud delete karo (agar hain): `payments.js`, `assets/payment-logos/`, aur root me pade `util.js signature.js tranzupi.js webhook.js deposits.js index.js package.json mockdb.js payments.test.js walletlib.test.mjs .env.example .secret.local.example rules-test.yml functions-tests.yml TRANZUPI_MERCHANT_FEATURES.md`.
+Upload ke baad phone me: site kholo > agar "App could not start" dikhe to "Clear cache & reload" dabao.
+
 ## 💳 Payment System (TranzUPI) - NAYA
 
 Purana QR / screenshot / UTR-form payment system **poori tarah hata diya gaya hai**. Uski jagah:
@@ -35,7 +41,7 @@ Purana QR / screenshot / UTR-form payment system **poori tarah hata diya gaya ha
 
 ## ✅ GitHub upload ke baad Firebase me kya karna hai (checklist)
 Abhi ZIP me sirf source hai. Neeche ke kaam baad me, ek-ek karke:
-1. **Blaze plan** on karo (Cloud Functions ko bahar TranzUPI se baat karni hoti hai, free Spark plan me nahi chalta).
+1. **Dhyan:** Cloud Functions deploy karne ke liye Firebase **Blaze plan** chahiye. Blaze ke bina Add Money / Withdrawal / paid-tournament join kaam nahi karenge (baaki poori site chalegi). Free raasta alag se tay karna hoga.
 2. Computer par `npm i -g firebase-tools`, `firebase login`, repo folder me: `cp .firebaserc.example .firebaserc` (project id check karo).
 3. `cd functions && npm install && npm test` (tests pass hone chahiye), phir `cd ..`.
 4. `cp functions/.env.example functions/.env` aur usme `SITE_URL` (aapki live site, bina `/` ke) bharo. `TRANZUPI_SIGNATURE_HEADER` TranzUPI docs se **confirm** karo.
