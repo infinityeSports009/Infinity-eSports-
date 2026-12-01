@@ -109,3 +109,11 @@ Connect Merchant, Smart Routing, Connected Merchant List, Merchant Active Status
 Mobile size (360px) browser me **nakli in-memory Firebase** ke saath test hua hai.
 Asli Firebase, **TranzUPI (asli API / webhook)**, Cloud Functions deploy, `firestore.rules` / `rules.test.mjs` (emulator me), Phone OTP, Cloudinary upload, asli phone par install/notification abhi test **nahi** hue.
 Live karne se pehle ek admin aur ek normal account se har action ek baar chalao.
+
+## 🆕 Premium UI + User Management + Login Analytics (naya)
+- **Naye files:** `premium.css` (sirf look; hatana ho to `index.html` se uski `<link>` line hata do) aur `usermgmt.js`. Dono ko baaki files ke saath **root me upload** karo. `index.html` aur `sw.js` badle hain (`sw.js` VERSION badha diya gaya hai).
+- **Admin Panel > 👥 User Management & Login Analytics:** Total Registered Users, Currently Online, Today's Logins, Last Login, aur sab users ki list (Name, Email, Free Fire UID, Registration date) search ke saath (naam / email / UID).
+- **Firestore rules, Firebase config aur payment system me koi badlav nahi hua.** Naye fields (`email`, `lastLogin`, `lastSeen`, `loginMethod`, `loginDevice`) user apne hi `users/{uid}` document me likhta hai; ye rules me pehle se allowed hain.
+- **Online** = pichhle 5 minute me site khuli thi (har 2 minute me `lastSeen` likha jata hai, `usermgmt.js` me `HEARTBEAT_MS`). **Today's Logins** me har player ek baar gina jata hai.
+- Purane users ka email / last login tab bharta hai jab wo agli baar site kholte hain; tab tak list me email "—" dikhega.
+- Free (Spark) plan par bhi chalta hai. Users collection ka live listener sirf tab shuru hota hai jab admin Admin Panel kholta hai.

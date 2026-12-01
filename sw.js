@@ -1,9 +1,9 @@
 
 // Offline support. Bump VERSION whenever you upload changed files.
-const VERSION = 'infinity-r5-browser-fix';
+const VERSION = 'infinity-r6-premium-users';
 const SHELL = ['./', 'index.html', 'r3.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'maskable-512.png', 'og-image.png',
   'config.js', 'rank.js', 'rewards.js', 'core.js', 'qr.js', 'tournament.js', 'social.js', 'content.js', 'admin.js', 'pwa.js',
-  'walletlib.js', 'tranzupi-client.js', 'wallet.js', 'paymanager.js', 'merchants.js'];
+  'walletlib.js', 'tranzupi-client.js', 'wallet.js', 'paymanager.js', 'merchants.js', 'premium.css', 'usermgmt.js'];
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SDK_FILES = ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js', 'firebase-functions.js'].map(f => SDK + f);
 

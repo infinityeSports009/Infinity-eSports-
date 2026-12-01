@@ -42,7 +42,7 @@ dialog{background:#10162a;color:var(--tx);border:1px solid #ffffff22;border-radi
 [data-theme=light]{--bg:#f2f5fb;--card:rgba(0,0,0,.05);--tx:#12182b;--mut:#566079}
 [data-theme=light] nav{background:rgba(242,245,251,.92);border-bottom-color:#0002}[data-theme=light] input,[data-theme=light] select,[data-theme=light] textarea{background:#fff;color:#12182b;border-color:#0003}[data-theme=light] dialog{background:#fff;color:#12182b}[data-theme=light] button.s{background:#0001;color:#12182b}
 #wheel{width:200px;height:200px;border-radius:50%;margin:8px auto 14px;border:4px solid #fff4;transition:transform 3s cubic-bezier(.17,.67,.2,1);background:conic-gradient(#FFB800 0 60deg,#00E5FF 60deg 120deg,#ff6b6b 120deg 180deg,#4dff9a 180deg 240deg,#a78bfa 240deg 300deg,#f472b6 300deg 360deg)}
-</style><link rel="stylesheet" href="r3.css"></head><body>
+</style><link rel="stylesheet" href="r3.css"><link rel="stylesheet" href="premium.css"></head><body>
 <div id="offline" role="status" hidden>📴 Offline — saved data / सेव किया हुआ डेटा</div>
 <nav id="nav"></nav><main id="app"><div class="sk"></div><div class="sk"></div></main>
 <noscript><p style="padding:16px">Infinity Esports: Free Fire MAX tournaments. Please enable JavaScript.</p></noscript>
@@ -80,6 +80,7 @@ import{DAILY,DAILY_DAY7,STREAK_GRACE_MS,SPIN,SPIN_W,nextStreak,dailyReward,pickW
 import{startPWA,morePage,updateMeta}from"./pwa.js";
 import*as wl from"./wallet.js";
 import*as pm from"./paymanager.js";
+import*as um from"./usermgmt.js";
 import*as api from"./tranzupi-client.js";
 
 // ====== APNA FIREBASE CONFIG YAHAN DAALO ======
@@ -127,7 +128,8 @@ onAuthStateChanged(auth,async u=>{
   try{let s=await getDoc(r);
    if(!s.exists()){await setDoc(r,{ign:u.displayName||u.email?.split('@')[0]||'Player',ffuid:'',role:'user',created:serverTimestamp()});s=await getDoc(r)}
    prof=s.data()}catch(x){console.warn('Profile not available yet',x)}
-  unsubs.push(onSnapshot(r,d=>{if(d.exists()){prof=d.data();render()}}));
+  unsubs.push(onSnapshot(r,d=>{if(d.exists()){const old=prof;prof=d.data();if(old&&old.lastSeen!==prof.lastSeen&&JSON.stringify({...old,lastSeen:0})===JSON.stringify({...prof,lastSeen:0}))return;render()}}));
+  um.track(u,prof,unsubs);
   unsubs.push(onSnapshot(query(collection(db,'drawEntries'),where('uid','==',u.uid)),q=>{myEntries={};q.docs.forEach(d=>myEntries[d.data().draw]=1);render()},()=>{}));
   unsubs.push(onSnapshot(query(collection(db,'teams'),limit(200)),q=>{teamList=safeDocs(q);tmLoaded=true;render()}));
   unsubs.push(onSnapshot(doc(db,'referrals',u.uid),d=>{myRefd=d.exists()?d.data():null;render()},()=>{}));
@@ -141,7 +143,7 @@ onAuthStateChanged(auth,async u=>{
    unsubs.push(onSnapshot(collection(db,'codes'),q=>{allCodes=q.docs.map(d=>({id:d.id,...d.data()}));render()}));
   }
  }
- watchAdmin(!!u&&isAdmin(),unsubs);wl.watch(u?.uid,unsubs);pm.watch(u?.uid,!!u&&isAdmin(),unsubs);
+ watchAdmin(!!u&&isAdmin(),unsubs);um.watchUsers(!!u&&isAdmin(),unsubs);wl.watch(u?.uid,unsubs);pm.watch(u?.uid,!!u&&isAdmin(),unsubs);
  render();social.checkReminders();
 });
 
@@ -644,7 +646,7 @@ window.delDraw=id=>{if(confirm(L('Delete this draw?','ड्रॉ हटान�
 
 function admin(){
  if(!isAdmin()){A.innerHTML=`<div class="card no">${L('Admins only.','सिर्फ़ एडमिन के लिए।')}</div>`;return}
- A.innerHTML=`<h2>${L('Admin Panel','एडमिन पैनल')}</h2><a class="btn c" href="#analytics">📊 ${L('Analytics Dashboard','एनालिटिक्स डैशबोर्ड')}</a><div class="card"><h3>${L('New Tournament','नया टूर्नामेंट')}</h3>
+ A.innerHTML=`<h2>${L('Admin Panel','एडमिन पैनल')}</h2><a class="btn c" href="#analytics">📊 ${L('Analytics Dashboard','एनालिटिक्स डैशबोर्ड')}</a>${um.panel()}<div class="card"><h3>${L('New Tournament','नया टूर्नामेंट')}</h3>
  <input id="at" placeholder="${L('Title','शीर्षक')} (Infinity Squad Cup S2)">
  <div class="row"><select id="ag"><option>Free Fire MAX</option><option>BGMI</option><option>CODM</option><option>Valorant</option></select><select id="am"><option>Squad</option><option>Duo</option><option>Solo</option></select></div>
  <div class="row"><input id="af" type="number" placeholder="${L('Entry','एंट्री')} ₹" style="flex:1"><input id="ap" type="number" placeholder="${L('Prize','इनाम')} ₹" style="flex:1"><input id="as" type="number" placeholder="${L('Slots','स्लॉट')}" style="flex:1"></div>
