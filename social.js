@@ -1,6 +1,6 @@
 // Notification centre, match reminders, contact, FAQ, player reports, testimonials, visit counter.
 import { doc, setDoc, addDoc, updateDoc, collection, onSnapshot, query, where, orderBy, limit, serverTimestamp, increment, arrayUnion, arrayRemove } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
-import { C, L, e, actions, put, toast, online, when, secs, loc, store, safeUrl } from './core.js';
+import { C, L, e, actions, put, toast, online, when, secs, loc, store, safeUrl, links } from './core.js';
 import { REMIND_MIN } from './config.js';
 
 export const S = { ann: [], faqs: [], tmon: [], notifs: [], myReports: [], myTesti: null, visits: null };
@@ -122,12 +122,19 @@ actions.sendContact = () => {
   send(() => addDoc(collection(C.db, 'contacts'), { uid: C.user?.uid || '', name, email, msg, status: 'open', at: serverTimestamp() }), ['cg'],
     L('Message sent. The admin will reply by email.', 'संदेश भेज दिया। एडमिन ईमेल पर जवाब देगा।'));
 };
+// Social buttons for the links the admin saved in Contact Manager (shown only for links that are set).
+const SOCIAL = [['instagram', '📸 Instagram'], ['youtube', '▶️ YouTube'], ['telegram', '✈️ Telegram'], ['whatsapp', '💬 WhatsApp']];
+const socialButtons = () => {
+  const list = SOCIAL.filter(([k]) => safeUrl(links[k]));
+  return list.length ? `<div class="card"><h3>${L('Follow & chat with us', 'हमसे जुड़ें')}</h3><div class="row">${list.map(([k, n]) => `<a class="btn" data-social="${k}" href="${e(links[k])}" target="_blank" rel="noopener noreferrer">${n}</a>`).join('')}</div></div>` : '';
+};
 export function contactPage() {
   put(`<h2>✉️ ${L('Contact us', 'संपर्क करें')}</h2><div class="card">
   <input id="cn" maxlength="60" placeholder="${L('Your name', 'आपका नाम')}" value="${e(C.prof?.ign || '')}">
   <input id="cm2" type="email" maxlength="120" placeholder="${L('Email', 'ईमेल')}" value="${e(C.user?.email || '')}">
   <textarea id="cg" rows="5" maxlength="1000" placeholder="${L('Your message', 'आपका संदेश')}"></textarea>
   <button data-act="sendContact">${L('Send message', 'संदेश भेजें')}</button></div>
+  ${socialButtons()}
   <p class="mut"><a href="#faq">${L('Read the FAQ', 'FAQ पढ़ें')}</a> • <a href="#report">${L('Report a player', 'प्लेयर की रिपोर्ट करें')}</a></p>`);
 }
 
