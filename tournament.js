@@ -56,12 +56,12 @@ export function makePoster(t) {
   const cv = document.createElement('canvas'); cv.width = 1080; cv.height = 1350;
   const c = cv.getContext('2d'), font = (px, w = 700) => { c.font = `${w} ${px}px system-ui, sans-serif`; };
   const g = c.createLinearGradient(0, 0, 1080, 1350);
-  g.addColorStop(0, '#0B0F19'); g.addColorStop(1, '#17233f');
+  g.addColorStop(0, '#041019'); g.addColorStop(1, '#0A2236');
   c.fillStyle = g; c.fillRect(0, 0, 1080, 1350);
-  c.strokeStyle = '#FFB800'; c.lineWidth = 8; c.strokeRect(30, 30, 1020, 1290);
+  c.strokeStyle = '#1FD0F0'; c.lineWidth = 8; c.strokeRect(30, 30, 1020, 1290);
   c.textAlign = 'center';
-  c.fillStyle = '#FFB800'; font(52, 800); c.fillText('♾️ INFINITY ESPORTS', 540, 140);
-  c.fillStyle = '#00E5FF'; font(34); c.fillText(`${t.game} • ${t.mode}`, 540, 210);
+  c.fillStyle = '#1FD0F0'; font(52, 800); c.fillText('♾️ INFINITY ESPORTS', 540, 140);
+  c.fillStyle = '#C5D3E3'; font(34); c.fillText(`${t.game} • ${t.mode}`, 540, 210);
   c.fillStyle = '#fff'; font(76, 800);
   wrap(c, t.title, 940, 3).forEach((line, i) => c.fillText(line, 540, 330 + i * 88, 960));
   font(40, 500); c.fillStyle = '#e8ecf5'; c.fillText('🗓 ' + when(t.start), 540, 630);
@@ -69,7 +69,7 @@ export function makePoster(t) {
     const x = 90 + i * 310;
     c.fillStyle = '#ffffff14'; c.fillRect(x, 690, 280, 170);
     c.fillStyle = '#8b94a8'; font(28); c.fillText(k, x + 140, 745);
-    c.fillStyle = '#FFB800'; font(54, 800); c.fillText(v, x + 140, 825, 260);
+    c.fillStyle = '#1FD0F0'; font(54, 800); c.fillText(v, x + 140, 825, 260);
   });
   drawQR(c, tourUrl(t.id), 360, 900, 360);
   c.fillStyle = '#fff'; font(34); c.fillText(L('Scan to join', 'जुड़ने के लिए स्कैन करें'), 540, 1290);
